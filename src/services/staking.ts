@@ -25,6 +25,7 @@ export interface StakingVault {
     outputIndex: number;
   };
   ownerPkh: string;
+  ownerStakePkh?: string;
   ownerAddress?: string;
   project: string; // "GENS" | "GENSX" | "EMP" | "NMKR" | "NTX" | "tGENS" | "NFT" | other
   stakedTokenUnit: string;
@@ -36,6 +37,45 @@ export interface StakingVault {
   rawDatumHex?: string;
   attachedNfts?: string[];
   isNftOnly?: boolean;
+}
+
+let staticStakingDatumsCache: Record<string, string> | null = null;
+let staticStakingDatumsPromise: Promise<Record<string, string>> | null = null;
+
+export async function loadStaticStakingDatums(): Promise<Record<string, string>> {
+  if (staticStakingDatumsCache) return staticStakingDatumsCache;
+  if (staticStakingDatumsPromise) return staticStakingDatumsPromise;
+  staticStakingDatumsPromise = (async () => {
+    try {
+      const res = await fetch("/data/staking-datums.json");
+      if (!res.ok) return {};
+      const data = await res.json();
+      if (data && typeof data === "object") {
+        staticStakingDatumsCache = data as Record<string, string>;
+        return staticStakingDatumsCache;
+      }
+    } catch (err) {
+      console.warn("Could not load /data/staking-datums.json:", err);
+    }
+    return {};
+  })();
+  return staticStakingDatumsPromise;
+}
+
+interface ParsedStakingDatumInfo {
+  ownerPkh: string;
+  ownerStakePkh?: string;
+  ownerAddress?: string;
+  lockedUntilMs?: number;
+}
+
+const parsedDatumMemo = new Map<string, ParsedStakingDatumInfo>();
+
+const rawAddressUtxosCache = new Map<string, { timestamp: number; utxos: any[] }>();
+const RAW_UTXOS_CACHE_TTL_MS = 20_000;
+
+export function invalidateStakingUtxosCache(): void {
+  rawAddressUtxosCache.clear();
 }
 
 function decodeAssetNameLabel(unit: string): string {
@@ -141,6 +181,36 @@ function resolveVaultAssets(
 }
 
 /**
+ * Extracts the stake credential hash (stakePkh) from the staking datum fields if present.
+ */
+export function extractStakePkhFromDatum(datum: any): string | undefined {
+  try {
+    if (!datum || typeof datum !== "object" || !Array.isArray(datum.fields)) {
+      return undefined;
+    }
+    const addrField = datum.fields[1];
+    if (addrField && typeof addrField === "object" && Array.isArray(addrField.fields)) {
+      const maybeStake = addrField.fields[1];
+      if (maybeStake && maybeStake.index === 0 && Array.isArray(maybeStake.fields)) {
+        const stakingHash = maybeStake.fields[0];
+        if (stakingHash && stakingHash.index === 0 && Array.isArray(stakingHash.fields)) {
+          const cred = stakingHash.fields[0];
+          if (cred && cred.index === 0 && Array.isArray(cred.fields)) {
+            const h = cred.fields[0];
+            if (typeof h === "string") return h.toLowerCase();
+          } else if (typeof cred === "string") {
+            return cred.toLowerCase();
+          }
+        }
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Extracts the full Bech32 owner address from the staking datum fields if present.
  */
 export function extractOwnerAddressFromDatum(
@@ -155,24 +225,7 @@ export function extractOwnerAddressFromDatum(
     if (!ownerPkh) return undefined;
 
     const net = network === "mainnet" ? "Mainnet" : "Preprod";
-    const addrField = datum.fields[1];
-    let stakePkh: string | undefined;
-
-    if (addrField && typeof addrField === "object" && Array.isArray(addrField.fields)) {
-      const maybeStake = addrField.fields[1];
-      if (maybeStake && maybeStake.index === 0 && Array.isArray(maybeStake.fields)) {
-        const stakingHash = maybeStake.fields[0];
-        if (stakingHash && stakingHash.index === 0 && Array.isArray(stakingHash.fields)) {
-          const cred = stakingHash.fields[0];
-          if (cred && cred.index === 0 && Array.isArray(cred.fields)) {
-            const h = cred.fields[0];
-            if (typeof h === "string") stakePkh = h.toLowerCase();
-          } else if (typeof cred === "string") {
-            stakePkh = cred.toLowerCase();
-          }
-        }
-      }
-    }
+    const stakePkh = extractStakePkhFromDatum(datum);
 
     return credentialToAddress(
       net,
@@ -182,6 +235,37 @@ export function extractOwnerAddressFromDatum(
   } catch {
     return undefined;
   }
+}
+
+function decodeStakingDatumHex(datumHex: string, network: NetworkType): ParsedStakingDatumInfo | null {
+  const memoKey = `${network}:${datumHex}`;
+  const cached = parsedDatumMemo.get(memoKey);
+  if (cached) return cached;
+  try {
+    const datum = Data.from(datumHex) as any;
+    if (datum && typeof datum === "object" && "fields" in datum && Array.isArray(datum.fields)) {
+      const ownerPkh = String(datum.fields[0] || "").toLowerCase();
+      const ownerStakePkh = extractStakePkhFromDatum(datum);
+      const ownerAddress = extractOwnerAddressFromDatum(datum, network);
+      let lockedUntilMs: number | undefined;
+      const lockField = datum.fields[2];
+      if (lockField && typeof lockField === "object" && "index" in lockField && lockField.index === 0) {
+        const timeVal = lockField.fields?.[0];
+        if (timeVal !== undefined) {
+          lockedUntilMs = Number(timeVal);
+        }
+      }
+      const parsed: ParsedStakingDatumInfo = {
+        ownerPkh,
+        ownerStakePkh,
+        ownerAddress,
+        lockedUntilMs,
+      };
+      parsedDatumMemo.set(memoKey, parsed);
+      return parsed;
+    }
+  } catch {}
+  return null;
 }
 
 /**
@@ -248,7 +332,8 @@ async function parseStakingUtxo(
   utxo: UTxO,
   constants: typeof DEX_CONSTANTS["mainnet"],
   network: NetworkType,
-  isUserOwned: boolean
+  isUserOwned: boolean,
+  staticDatums?: Record<string, string>
 ): Promise<StakingVault | null> {
   try {
     const nonAdaAssets = Object.entries(utxo.assets)
@@ -263,12 +348,15 @@ async function parseStakingUtxo(
     } = resolveVaultAssets(nonAdaAssets, utxo.assets.lovelace || 0n, constants, network);
 
     let ownerPkh = "";
+    let ownerStakePkh: string | undefined;
     let ownerAddress: string | undefined;
     let lockedUntilMs: number | undefined;
     let rawDatumHex: string | undefined;
 
     try {
-      let datumHex = utxo.datum;
+      let datumHex =
+        utxo.datum ||
+        (utxo.datumHash && staticDatums ? staticDatums[utxo.datumHash] : undefined);
       if (!datumHex && utxo.datumHash) {
         datumHex = await getOrFetchDatum(utxo.datumHash, async () => {
           return await lucid.config().provider.getDatum(utxo.datumHash!);
@@ -277,18 +365,12 @@ async function parseStakingUtxo(
 
       if (datumHex) {
         rawDatumHex = datumHex;
-        const datum = Data.from(datumHex) as any;
-        if (datum && typeof datum === "object" && "fields" in datum && Array.isArray(datum.fields)) {
-          ownerPkh = String(datum.fields[0]).toLowerCase();
-          ownerAddress = extractOwnerAddressFromDatum(datum, network);
-
-          const lockField = datum.fields[2];
-          if (lockField && typeof lockField === "object" && "index" in lockField && lockField.index === 0) {
-            const timeVal = lockField.fields?.[0];
-            if (timeVal !== undefined) {
-              lockedUntilMs = Number(timeVal);
-            }
-          }
+        const parsed = decodeStakingDatumHex(datumHex, network);
+        if (parsed) {
+          ownerPkh = parsed.ownerPkh;
+          ownerStakePkh = parsed.ownerStakePkh;
+          ownerAddress = parsed.ownerAddress;
+          lockedUntilMs = parsed.lockedUntilMs;
         }
       }
     } catch {
@@ -303,6 +385,7 @@ async function parseStakingUtxo(
         outputIndex: utxo.outputIndex,
       },
       ownerPkh,
+      ownerStakePkh,
       ownerAddress,
       project,
       stakedTokenUnit,
@@ -320,6 +403,42 @@ async function parseStakingUtxo(
   }
 }
 
+async function fetchBlockfrostPageWithRetry(
+  url: string,
+  blockfrostApiKey: string,
+  maxRetries: number = 3
+): Promise<any[]> {
+  let lastError: any = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { project_id: blockfrostApiKey },
+      });
+      if (res.status === 404) {
+        return [];
+      }
+      if (res.status === 429 || res.status >= 500) {
+        await new Promise((r) => setTimeout(r, 450 * attempt));
+        continue;
+      }
+      if (!res.ok) {
+        return [];
+      }
+      const data = await res.json();
+      return Array.isArray(data) ? data : [];
+    } catch (err) {
+      lastError = err;
+      if (attempt < maxRetries) {
+        await new Promise((r) => setTimeout(r, 450 * attempt));
+      }
+    }
+  }
+  if (lastError) {
+    console.warn("Blockfrost page fetch failed after retries:", url, lastError);
+  }
+  return [];
+}
+
 /**
  * Fast parallel batch fetch of all UTxOs at an address from Blockfrost.
  * 3,600 UTxOs take only ~1.5s total across 37 requests.
@@ -329,12 +448,25 @@ export async function fetchAllAddressUtxos(
   blockfrostApiKey: string,
   address: string,
   onProgress?: (progress: FetchProgress) => void,
-  abortSignal?: { aborted: boolean }
+  abortSignal?: { aborted: boolean },
+  forceRefresh?: boolean
 ): Promise<any[]> {
+  const cacheKey = `${blockfrostUrl}:${address}`;
+  const cached = rawAddressUtxosCache.get(cacheKey);
+  if (!forceRefresh && cached && Date.now() - cached.timestamp < RAW_UTXOS_CACHE_TTL_MS && cached.utxos.length > 0) {
+    onProgress?.({
+      current: cached.utxos.length,
+      total: cached.utxos.length,
+      stage: `Discovered ${cached.utxos.length.toLocaleString()} on-chain vaults...`,
+      itemType: "Vaults",
+    });
+    return cached.utxos;
+  }
+
   const allUtxos: any[] = [];
   const countPerPage = 100;
   let page = 1;
-  const batchSize = 5; // 5 parallel requests = 500 UTxOs per batch
+  const batchSize = 4; // 4 parallel requests = 400 UTxOs per batch
 
   while (true) {
     if (abortSignal?.aborted) break;
@@ -345,15 +477,11 @@ export async function fetchAllAddressUtxos(
     }
 
     try {
-      const timestamp = Date.now();
       const pagePromises = pageNumbers.map((p) =>
-        fetch(`${blockfrostUrl}/addresses/${address}/utxos?count=${countPerPage}&page=${p}&_t=${timestamp}`, {
-          headers: { project_id: blockfrostApiKey },
-          cache: "no-store",
-        }).then(async (res) => {
-          if (!res.ok) return [];
-          return (await res.json()) as any[];
-        })
+        fetchBlockfrostPageWithRetry(
+          `${blockfrostUrl}/addresses/${address}/utxos?count=${countPerPage}&page=${p}`,
+          blockfrostApiKey
+        )
       );
 
       const batchResults = await Promise.all(pagePromises);
@@ -389,18 +517,26 @@ export async function fetchAllAddressUtxos(
     }
   }
 
+  if (!abortSignal?.aborted && allUtxos.length > 0) {
+    rawAddressUtxosCache.set(cacheKey, {
+      timestamp: Date.now(),
+      utxos: allUtxos,
+    });
+  }
+
   return allUtxos;
 }
 
 /**
  * Parses raw Blockfrost UTxO JSON into a StakingVault model in memory in ~1 microsecond.
- * No network calls required for basic fields (project, amounts, utxoRef).
+ * Resolves known datums from staticStakingDatums with 0 network calls.
  */
 export function parseRawBlockfrostUtxo(
   raw: any,
   constants: typeof DEX_CONSTANTS["mainnet"],
   network: NetworkType,
-  isUserOwned: boolean
+  isUserOwned: boolean,
+  staticDatums?: Record<string, string>
 ): StakingVault {
   const amountList: { unit: string; quantity: string }[] = raw.amount || [];
   const adaItem = amountList.find((a) => a.unit === "lovelace");
@@ -418,25 +554,22 @@ export function parseRawBlockfrostUtxo(
   } = resolveVaultAssets(nonAda, depositLovelace, constants, network);
 
   let ownerPkh = "";
+  let ownerStakePkh: string | undefined;
   let ownerAddress: string | undefined;
   let lockedUntilMs: number | undefined;
-  let rawDatumHex: string | undefined = raw.inline_datum || undefined;
+  const rawDatumHex: string | undefined =
+    raw.inline_datum ||
+    (raw.data_hash && staticDatums ? staticDatums[raw.data_hash] : undefined) ||
+    undefined;
 
-  if (raw.inline_datum) {
-    try {
-      const datum = Data.from(raw.inline_datum) as any;
-      if (datum && typeof datum === "object" && "fields" in datum && Array.isArray(datum.fields)) {
-        ownerPkh = String(datum.fields[0]).toLowerCase();
-        ownerAddress = extractOwnerAddressFromDatum(datum, network);
-        const lockField = datum.fields[2];
-        if (lockField && typeof lockField === "object" && "index" in lockField && lockField.index === 0) {
-          const timeVal = lockField.fields?.[0];
-          if (timeVal !== undefined) {
-            lockedUntilMs = Number(timeVal);
-          }
-        }
-      }
-    } catch {}
+  if (rawDatumHex) {
+    const parsed = decodeStakingDatumHex(rawDatumHex, network);
+    if (parsed) {
+      ownerPkh = parsed.ownerPkh;
+      ownerStakePkh = parsed.ownerStakePkh;
+      ownerAddress = parsed.ownerAddress;
+      lockedUntilMs = parsed.lockedUntilMs;
+    }
   }
 
   const isUnlocked = !lockedUntilMs || Date.now() >= lockedUntilMs;
@@ -447,6 +580,7 @@ export function parseRawBlockfrostUtxo(
       outputIndex: raw.output_index,
     },
     ownerPkh,
+    ownerStakePkh,
     ownerAddress,
     project,
     stakedTokenUnit,
@@ -479,6 +613,7 @@ export async function fetchUserStakingVaults(
   onProgress?: (progress: FetchProgress) => void,
   options?: {
     forceFullScan?: boolean;
+    forceRefresh?: boolean;
     abortSignal?: { aborted: boolean };
     rewardAddress?: string | null;
     spentRefs?: Set<string>;
@@ -489,6 +624,31 @@ export async function fetchUserStakingVaults(
   const vaults: StakingVault[] = [];
   const processedOutRefs = new Set<string>();
   const normalizedUserPkhs = new Set(userPkhs.map((p) => p.toLowerCase()));
+  const userStakePkhs = new Set<string>();
+
+  if (options?.rewardAddress) {
+    try {
+      const rDetails = getAddressDetails(options.rewardAddress);
+      if (rDetails.stakeCredential?.hash) {
+        userStakePkhs.add(rDetails.stakeCredential.hash.toLowerCase());
+      }
+    } catch {}
+  }
+
+  for (const uAddr of userAddresses) {
+    if (!uAddr) continue;
+    try {
+      const details = getAddressDetails(uAddr);
+      if (details.paymentCredential?.type === "Key" && details.paymentCredential.hash) {
+        normalizedUserPkhs.add(details.paymentCredential.hash.toLowerCase());
+      }
+      if (details.stakeCredential?.hash) {
+        userStakePkhs.add(details.stakeCredential.hash.toLowerCase());
+      }
+    } catch {}
+  }
+
+  const staticDatums = await loadStaticStakingDatums();
 
   // 1. DISCOVER ALL ON-CHAIN VAULTS AT STAKING SCRIPT FIRST
   let rawUtxos: any[] = [];
@@ -503,7 +663,8 @@ export async function fetchUserStakingVaults(
       blockfrostApiKey,
       stakingAddr,
       onProgress,
-      options?.abortSignal
+      options?.abortSignal,
+      options?.forceRefresh
     );
 
     for (const raw of rawUtxos) {
@@ -516,202 +677,186 @@ export async function fetchUserStakingVaults(
       rawUtxosByTxHash.set(raw.tx_hash, list);
     }
 
-    // 2. DISCOVER USER-OWNED VAULTS FROM WALLET TRANSACTION HISTORY
-    // Discover all addresses and payment credentials under the wallet's stake account (Eternl/Lace multi-address support)
-    let stakeAddress = options?.rewardAddress;
-    if (!stakeAddress && userAddresses.length > 0) {
-      for (const uAddr of userAddresses) {
+    // Count how many on-chain UTxOs do NOT have their datum pre-resolved in staticDatums or inline_datum
+    const unresolvedRawCount = rawUtxos.filter(
+      (r) =>
+        !options?.spentRefs?.has(`${r.tx_hash}#${r.output_index}`) &&
+        !r.inline_datum &&
+        r.data_hash &&
+        !staticDatums[r.data_hash]
+    ).length;
+
+    // 2. ONLY SCAN ACCOUNT ADDRESSES / WALLET TX HISTORY IF THERE ARE > 50 UNRESOLVED VAULT DATUMS
+    // On Mainnet, all 3,547 staking datums are pre-resolved in /data/staking-datums.json (unresolvedRawCount === 0),
+    // so every vault's ownerPkh and ownerStakePkh are already known in memory with 0 extra Blockfrost requests!
+    const hasConnectedWallet = normalizedUserPkhs.size > 0 || userStakePkhs.size > 0 || userAddresses.length > 0;
+    if (hasConnectedWallet && unresolvedRawCount > 50) {
+      let stakeAddress = options?.rewardAddress;
+      if (!stakeAddress && userAddresses.length > 0) {
+        for (const uAddr of userAddresses) {
+          try {
+            const details = getAddressDetails(uAddr);
+            if (details.stakeCredential) {
+              const net = network === "mainnet" ? "Mainnet" : "Preprod";
+              stakeAddress = credentialToRewardAddress(net, details.stakeCredential);
+              break;
+            }
+          } catch {}
+        }
+      }
+
+      const accountKeyAddrs = new Set<string>();
+      if (stakeAddress) {
         try {
-          const details = getAddressDetails(uAddr);
-          if (details.stakeCredential) {
-            const net = network === "mainnet" ? "Mainnet" : "Preprod";
-            stakeAddress = credentialToRewardAddress(net, details.stakeCredential);
-            break;
+          let accPage = 1;
+          while (accPage <= 5) {
+            const accAddrs: { address: string }[] = await fetchBlockfrostPageWithRetry(
+              `${constants.blockfrostUrl}/accounts/${stakeAddress}/addresses?count=100&page=${accPage}`,
+              blockfrostApiKey
+            );
+            if (!Array.isArray(accAddrs) || accAddrs.length === 0) break;
+
+            for (const item of accAddrs) {
+              if (!item.address) continue;
+              try {
+                const details = getAddressDetails(item.address);
+                if (details.paymentCredential?.type === "Key" && details.paymentCredential.hash) {
+                  normalizedUserPkhs.add(details.paymentCredential.hash.toLowerCase());
+                  accountKeyAddrs.add(item.address);
+                }
+              } catch {}
+            }
+
+            if (accAddrs.length < 100) break;
+            accPage++;
           }
+        } catch (err) {
+          console.warn("Could not query account addresses from Blockfrost:", err);
+        }
+      }
+
+      const addressesToScan: string[] = [];
+      const seenAddrs = new Set<string>();
+
+      for (let i = 0; i < userAddresses.length; i++) {
+        const addr = userAddresses[i];
+        if (!addr || seenAddrs.has(addr)) continue;
+        try {
+          const details = getAddressDetails(addr);
+          if (details.paymentCredential?.type !== "Key") continue;
+          if (details.paymentCredential.hash) {
+            normalizedUserPkhs.add(details.paymentCredential.hash.toLowerCase());
+          }
+          if (accountKeyAddrs.size > 0 && !accountKeyAddrs.has(addr)) {
+            continue;
+          }
+          seenAddrs.add(addr);
+          addressesToScan.push(addr);
         } catch {}
       }
-    }
 
-    const accountKeyAddrs = new Set<string>();
-    if (stakeAddress) {
-      try {
-        let accPage = 1;
-        while (accPage <= 3) {
-          const accResp = await fetch(
-            `${constants.blockfrostUrl}/accounts/${stakeAddress}/addresses?count=100&page=${accPage}&_t=${Date.now()}`,
-            {
-              headers: { project_id: blockfrostApiKey },
-              cache: "no-store",
-            }
-          );
-          if (!accResp.ok) break;
-          const accAddrs: { address: string }[] = await accResp.json();
-          if (!Array.isArray(accAddrs) || accAddrs.length === 0) break;
-
-          for (const item of accAddrs) {
-            if (!item.address) continue;
-            try {
-              const details = getAddressDetails(item.address);
-              // Only include Key credentials (exclude Franken-script addresses for DEX orders/contracts)
-              if (details.paymentCredential?.type === "Key" && details.paymentCredential.hash) {
-                normalizedUserPkhs.add(details.paymentCredential.hash.toLowerCase());
-                accountKeyAddrs.add(item.address);
-              }
-            } catch {}
-          }
-
-          if (accAddrs.length < 100) break;
-          accPage++;
+      for (const addr of accountKeyAddrs) {
+        if (!seenAddrs.has(addr)) {
+          seenAddrs.add(addr);
+          addressesToScan.push(addr);
         }
-      } catch (err) {
-        console.warn("Could not query account addresses from Blockfrost:", err);
       }
-    }
 
-    const addressesToScan: string[] = [];
-    const seenAddrs = new Set<string>();
-
-    // Add wallet addresses first (filtering out unused enterprise addr1v... duplicates when stake account is known)
-    for (let i = 0; i < userAddresses.length; i++) {
-      const addr = userAddresses[i];
-      if (!addr || seenAddrs.has(addr)) continue;
-      try {
-        const details = getAddressDetails(addr);
-        if (details.paymentCredential?.type !== "Key") continue;
-        if (details.paymentCredential.hash) {
-          normalizedUserPkhs.add(details.paymentCredential.hash.toLowerCase());
-        }
-        // If we have the on-chain account address set from Blockfrost, skip addresses that have 0 on-chain txs
-        // (such as the 60+ unused enterprise addr1v... addresses returned by Eternl's getUsedAddresses())
-        if (accountKeyAddrs.size > 0 && !accountKeyAddrs.has(addr)) {
-          continue;
-        }
-        seenAddrs.add(addr);
-        addressesToScan.push(addr);
-      } catch {}
-    }
-
-    // Add any remaining on-chain Key addresses under the stake account
-    for (const addr of accountKeyAddrs) {
-      if (!seenAddrs.has(addr)) {
-        seenAddrs.add(addr);
-        addressesToScan.push(addr);
+      if (addressesToScan.length === 0 && userAddresses.length > 0 && userAddresses[0]) {
+        addressesToScan.push(userAddresses[0]);
       }
-    }
 
-    // Fallback if accountKeyAddrs was empty and all userAddresses were filtered
-    if (addressesToScan.length === 0 && userAddresses.length > 0 && userAddresses[0]) {
-      addressesToScan.push(userAddresses[0]);
-    }
-
-    const fetchAddrTxPage = async (addr: string, pageNum: number): Promise<{ tx_hash: string }[]> => {
-      const url = `${constants.blockfrostUrl}/addresses/${addr}/transactions?count=100&page=${pageNum}&order=desc&_t=${Date.now()}`;
-      let res = await fetch(url, {
-        headers: { project_id: blockfrostApiKey },
-        cache: "no-store",
-      });
-      if (res.status === 429) {
-        await new Promise((r) => setTimeout(r, 500));
-        res = await fetch(url, {
-          headers: { project_id: blockfrostApiKey },
-          cache: "no-store",
-        });
-      }
-      if (!res.ok) return [];
-      const data = await res.json();
-      return Array.isArray(data) ? data : [];
-    };
-
-    if (addressesToScan.length > 0) {
-      onProgress?.({
-        current: 0,
-        total: addressesToScan.length,
-        stage: `Scanning wallet history across ${addressesToScan.length} addresses...`,
-        itemType: "Addresses",
-      });
-
-      const recordTxMatches = (txList: { tx_hash: string }[]) => {
-        for (const tx of txList) {
-          if (scriptTxHashes.has(tx.tx_hash)) {
-            const matchingUtxos = rawUtxosByTxHash.get(tx.tx_hash) || [];
-            for (const m of matchingUtxos) {
-              userCandidateRefs.add(`${m.tx_hash}#${m.output_index}`);
-            }
-          }
-        }
+      const fetchAddrTxPage = async (addr: string, pageNum: number): Promise<{ tx_hash: string }[]> => {
+        const url = `${constants.blockfrostUrl}/addresses/${addr}/transactions?count=100&page=${pageNum}&order=desc`;
+        return await fetchBlockfrostPageWithRetry(url, blockfrostApiKey);
       };
 
-      // Step 2a: Fetch page 1 (newest 100 txs, order=desc) in small batches of 5 addresses.
-      // Secondary addresses almost always have < 100 txs, so fetching page 1 first avoids
-      // firing 4 unnecessary 404 requests per address and prevents Blockfrost 429 rate-limiting.
-      const addressesWithMorePages: string[] = [];
-      const addrBatchSize = 5;
-
-      for (let i = 0; i < addressesToScan.length; i += addrBatchSize) {
-        if (options?.abortSignal?.aborted) break;
-        const batchAddrs = addressesToScan.slice(i, i + addrBatchSize);
-        const page1Results = await Promise.all(
-          batchAddrs.map((addr) => fetchAddrTxPage(addr, 1))
-        );
-
-        for (let j = 0; j < batchAddrs.length; j++) {
-          const txList = page1Results[j];
-          recordTxMatches(txList);
-          if (txList.length === 100) {
-            addressesWithMorePages.push(batchAddrs[j]);
-          }
-        }
-
+      if (addressesToScan.length > 0) {
         onProgress?.({
-          current: Math.min(i + addrBatchSize, addressesToScan.length),
+          current: 0,
           total: addressesToScan.length,
-          stage:
-            userCandidateRefs.size > 0
-              ? `Found ${userCandidateRefs.size} of your staking vaults...`
-              : `Scanning wallet history (${Math.min(i + addrBatchSize, addressesToScan.length)}/${addressesToScan.length} addresses)...`,
+          stage: `Scanning wallet history across ${addressesToScan.length} addresses...`,
           itemType: "Addresses",
         });
-      }
 
-      // Step 2b: For any high-activity address with >= 100 txs (regardless of its index in addressesToScan),
-      // scan deeper pages (order=desc, up to 15 pages = 1,500 most recent transactions).
-      for (const addr of addressesWithMorePages) {
-        if (options?.abortSignal?.aborted) break;
-        const maxPages = 15;
-        const pageBatchSize = 3;
-        let page = 2;
+        const recordTxMatches = (txList: { tx_hash: string }[]) => {
+          for (const tx of txList) {
+            if (scriptTxHashes.has(tx.tx_hash)) {
+              const matchingUtxos = rawUtxosByTxHash.get(tx.tx_hash) || [];
+              for (const m of matchingUtxos) {
+                userCandidateRefs.add(`${m.tx_hash}#${m.output_index}`);
+              }
+            }
+          }
+        };
 
-        while (page <= maxPages) {
+        const addressesWithMorePages: string[] = [];
+        const addrBatchSize = 4;
+
+        for (let i = 0; i < addressesToScan.length; i += addrBatchSize) {
           if (options?.abortSignal?.aborted) break;
-          const pageNumbers: number[] = [];
-          for (let i = 0; i < pageBatchSize && page + i <= maxPages; i++) {
-            pageNumbers.push(page + i);
-          }
-
-          const batchResults = await Promise.all(
-            pageNumbers.map((p) => fetchAddrTxPage(addr, p))
+          const batchAddrs = addressesToScan.slice(i, i + addrBatchSize);
+          const page1Results = await Promise.all(
+            batchAddrs.map((addr) => fetchAddrTxPage(addr, 1))
           );
-          let reachedEnd = false;
 
-          for (const txList of batchResults) {
-            if (txList.length === 0) {
-              reachedEnd = true;
-              break;
-            }
+          for (let j = 0; j < batchAddrs.length; j++) {
+            const txList = page1Results[j];
             recordTxMatches(txList);
-            if (txList.length < 100) {
-              reachedEnd = true;
-              break;
+            if (txList.length === 100) {
+              addressesWithMorePages.push(batchAddrs[j]);
             }
           }
 
-          if (reachedEnd) break;
-          page += pageBatchSize;
+          onProgress?.({
+            current: Math.min(i + addrBatchSize, addressesToScan.length),
+            total: addressesToScan.length,
+            stage:
+              userCandidateRefs.size > 0
+                ? `Found ${userCandidateRefs.size} of your staking vaults...`
+                : `Scanning wallet history (${Math.min(i + addrBatchSize, addressesToScan.length)}/${addressesToScan.length} addresses)...`,
+            itemType: "Addresses",
+          });
+        }
+
+        for (const addr of addressesWithMorePages) {
+          if (options?.abortSignal?.aborted) break;
+          const maxPages = 15;
+          const pageBatchSize = 3;
+          let page = 2;
+
+          while (page <= maxPages) {
+            if (options?.abortSignal?.aborted) break;
+            const pageNumbers: number[] = [];
+            for (let i = 0; i < pageBatchSize && page + i <= maxPages; i++) {
+              pageNumbers.push(page + i);
+            }
+
+            const batchResults = await Promise.all(
+              pageNumbers.map((p) => fetchAddrTxPage(addr, p))
+            );
+            let reachedEnd = false;
+
+            for (const txList of batchResults) {
+              if (txList.length === 0) {
+                reachedEnd = true;
+                break;
+              }
+              recordTxMatches(txList);
+              if (txList.length < 100) {
+                reachedEnd = true;
+                break;
+              }
+            }
+
+            if (reachedEnd) break;
+            page += pageBatchSize;
+          }
         }
       }
     }
 
-    // 3. PARSE ALL VAULTS
+    // 3. PARSE ALL VAULTS (with instant in-memory datum resolution from staticDatums)
     for (const raw of rawUtxos) {
       const refKey = `${raw.tx_hash}#${raw.output_index}`;
       if (processedOutRefs.has(refKey)) continue;
@@ -719,34 +864,44 @@ export async function fetchUserStakingVaults(
       processedOutRefs.add(refKey);
 
       const isCandidate = userCandidateRefs.has(refKey);
-      const vault = parseRawBlockfrostUtxo(raw, constants, network, isCandidate);
+      const vault = parseRawBlockfrostUtxo(raw, constants, network, isCandidate, staticDatums);
 
-      if (vault.ownerPkh && normalizedUserPkhs.has(vault.ownerPkh)) {
+      if (
+        (vault.ownerPkh && normalizedUserPkhs.has(vault.ownerPkh)) ||
+        (vault.ownerStakePkh && userStakePkhs.has(vault.ownerStakePkh))
+      ) {
         vault.isUserOwned = true;
       }
 
       vaults.push(vault);
     }
 
-    // 4. RESOLVE CONTRACT DATUMS FOR USER-OWNED VAULTS
-    const userVaultsToResolve = vaults.filter((v) => v.isUserOwned && !v.rawDatumHex);
-    if (userVaultsToResolve.length > 0) {
+    // 4. RESOLVE ANY REMAINING UNRESOLVED DATUMS (e.g. newly created vaults or Preprod)
+    const vaultsToResolve = vaults.filter((v) => {
+      if (v.rawDatumHex) return false;
+      const raw = rawUtxoByRef.get(`${v.utxoRef.txHash}#${v.utxoRef.outputIndex}`);
+      if (!raw?.data_hash) return false;
+      return v.isUserOwned || unresolvedRawCount <= 50;
+    });
+
+    if (vaultsToResolve.length > 0) {
       onProgress?.({
         current: 0,
-        total: userVaultsToResolve.length,
-        stage: `Resolving contract datums for ${userVaultsToResolve.length} of your vaults...`,
+        total: vaultsToResolve.length,
+        stage: `Resolving contract datums (${vaultsToResolve.length})...`,
         itemType: "Vaults",
       });
 
-      for (let i = 0; i < userVaultsToResolve.length; i++) {
-        if (options?.abortSignal?.aborted) break;
-        const uv = userVaultsToResolve[i];
-        const matchRaw = rawUtxoByRef.get(`${uv.utxoRef.txHash}#${uv.utxoRef.outputIndex}`);
+      await runWithConcurrency(
+        vaultsToResolve,
+        4,
+        async (uv) => {
+          if (options?.abortSignal?.aborted) return;
+          const matchRaw = rawUtxoByRef.get(`${uv.utxoRef.txHash}#${uv.utxoRef.outputIndex}`);
+          if (!matchRaw?.data_hash) return;
 
-        if (matchRaw && matchRaw.data_hash) {
           try {
             const datumHex = await getOrFetchDatum(matchRaw.data_hash, async () => {
-              // 1. Direct Blockfrost CBOR endpoint (with 429 retry)
               if (blockfrostApiKey) {
                 try {
                   const datumUrl = `${constants.blockfrostUrl}/scripts/datum/${matchRaw.data_hash}/cbor`;
@@ -761,35 +916,38 @@ export async function fetchUserStakingVaults(
                   }
                 } catch {}
               }
-              // 2. Fallback to Lucid provider
               return await lucid.config().provider.getDatum(matchRaw.data_hash);
             });
 
             if (datumHex) {
+              if (staticStakingDatumsCache) {
+                staticStakingDatumsCache[matchRaw.data_hash] = datumHex;
+              }
               uv.rawDatumHex = datumHex;
-              try {
-                const datum = Data.from(datumHex) as any;
-                if (datum?.fields && Array.isArray(datum.fields)) {
-                  uv.ownerPkh = String(datum.fields[0]).toLowerCase();
-                  uv.ownerAddress = extractOwnerAddressFromDatum(datum, network);
-                  if (uv.ownerPkh && normalizedUserPkhs.has(uv.ownerPkh)) {
-                    uv.isUserOwned = true;
-                  }
-                  const lockField = datum.fields[2];
-                  if (lockField?.index === 0 && lockField.fields?.[0] !== undefined) {
-                    uv.lockedUntilMs = Number(lockField.fields[0]);
-                    uv.isUnlocked = Date.now() >= uv.lockedUntilMs;
-                  }
+              const parsed = decodeStakingDatumHex(datumHex, network);
+              if (parsed) {
+                uv.ownerPkh = parsed.ownerPkh;
+                uv.ownerStakePkh = parsed.ownerStakePkh;
+                uv.ownerAddress = parsed.ownerAddress;
+                if (parsed.lockedUntilMs !== undefined) {
+                  uv.lockedUntilMs = parsed.lockedUntilMs;
+                  uv.isUnlocked = Date.now() >= uv.lockedUntilMs;
                 }
-              } catch (e) {
-                console.warn("Failed to parse datum CBOR:", e);
+                if (
+                  (uv.ownerPkh && normalizedUserPkhs.has(uv.ownerPkh)) ||
+                  (uv.ownerStakePkh && userStakePkhs.has(uv.ownerStakePkh))
+                ) {
+                  uv.isUserOwned = true;
+                }
               }
             }
           } catch (err) {
-            console.warn("Failed to resolve user vault datum:", uv.utxoRef, err);
+            console.warn("Failed to resolve vault datum:", uv.utxoRef, err);
           }
-        }
-      }
+        },
+        undefined,
+        () => Boolean(options?.abortSignal?.aborted)
+      );
     }
   } else {
     // Fallback: Direct Lucid provider scan if direct Blockfrost URL/key not passed
@@ -800,9 +958,12 @@ export async function fetchUserStakingVaults(
         if (processedOutRefs.has(refKey)) continue;
         processedOutRefs.add(refKey);
 
-        const vault = await parseStakingUtxo(lucid, u, constants, network, false);
+        const vault = await parseStakingUtxo(lucid, u, constants, network, false, staticDatums);
         if (vault) {
-          if (vault.ownerPkh && normalizedUserPkhs.has(vault.ownerPkh)) {
+          if (
+            (vault.ownerPkh && normalizedUserPkhs.has(vault.ownerPkh)) ||
+            (vault.ownerStakePkh && userStakePkhs.has(vault.ownerStakePkh))
+          ) {
             vault.isUserOwned = true;
           }
           vaults.push(vault);
@@ -856,6 +1017,12 @@ export async function unstakeVault(
 
   // Resolve datum
   let datumHex = vault.rawDatumHex;
+  if (!datumHex && utxo.datumHash) {
+    const staticDatums = await loadStaticStakingDatums();
+    if (staticDatums[utxo.datumHash]) {
+      datumHex = staticDatums[utxo.datumHash];
+    }
+  }
   if (!datumHex) {
     const rawDatum = await lucid.datumOf(utxo);
     datumHex = Data.to(rawDatum);
@@ -874,12 +1041,6 @@ export async function unstakeVault(
     } catch {}
   }
 
-  // Build unstaking transaction
-  let tx = lucid
-    .newTx()
-    .collectFrom([utxoWithDatum], Data.void()) // Redeemer is () (unit)
-    .attach.SpendingValidator(STAKING_VALIDATOR);
-
   const net: NetworkType =
     (lucid.config().network as string).toLowerCase().includes("preprod")
       ? "preprod"
@@ -890,6 +1051,7 @@ export async function unstakeVault(
 
   let onChainOwnerUtxos: UTxO[] = [];
   let walletSeesOwnerUtxos = false;
+  let selectedOwnerUtxo: UTxO | undefined;
 
   if (ownerAddress) {
     try {
@@ -899,17 +1061,34 @@ export async function unstakeVault(
       ]);
       onChainOwnerUtxos = ownerUtxos;
       if (ownerUtxos.length > 0) {
-        const ownerOutRefs = new Set(
-          ownerUtxos.map((u) => `${u.txHash}#${u.outputIndex}`)
+        const walletOutRefs = new Set(
+          walletUtxos.map((u) => `${u.txHash}#${u.outputIndex}`)
         );
-        walletSeesOwnerUtxos = walletUtxos.some((u) =>
-          ownerOutRefs.has(`${u.txHash}#${u.outputIndex}`)
+        const recognizedOwnerUtxos = ownerUtxos.filter((u) =>
+          walletOutRefs.has(`${u.txHash}#${u.outputIndex}`)
         );
-        // Only collect ownerUtxos if the connected wallet recognizes them in walletApi.getUtxos().
-        // If Eternl classifies them as "epkosk" (external payment key, owned stake key),
-        // walletApi.getUtxos() excludes them and collecting them would add an unowned input.
-        if (walletSeesOwnerUtxos) {
-          tx = tx.collectFrom(ownerUtxos);
+        walletSeesOwnerUtxos = recognizedOwnerUtxos.length > 0;
+
+        // IMPORTANT (Issue #6 fix): Never collect ALL ownerUtxos! In single-address wallets or
+        // active addresses holding many UTxOs/NFTs, collecting all ownerUtxos sweeps the entire
+        // wallet into one transaction and exceeds Cardano's 16,384-byte max transaction size.
+        // Instead, pick at most ONE UTxO with the fewest native assets (preferring pure ADA >= 3 ADA).
+        if (recognizedOwnerUtxos.length > 0) {
+          recognizedOwnerUtxos.sort((a, b) => {
+            const aAssets = Object.keys(a.assets || {}).length;
+            const bAssets = Object.keys(b.assets || {}).length;
+            if (aAssets !== bAssets) return aAssets - bAssets;
+            const aAda = a.assets?.lovelace || 0n;
+            const bAda = b.assets?.lovelace || 0n;
+            const aEnough = aAda >= 3_000_000n ? 0 : 1;
+            const bEnough = bAda >= 3_000_000n ? 0 : 1;
+            if (aEnough !== bEnough) return aEnough - bEnough;
+            return aAda > bAda ? -1 : 1;
+          });
+          const candidate = recognizedOwnerUtxos[0];
+          if (Object.keys(candidate.assets || {}).length <= 15) {
+            selectedOwnerUtxo = candidate;
+          }
         }
       }
     } catch (e) {
@@ -917,11 +1096,7 @@ export async function unstakeVault(
     }
   }
 
-  if (ownerPkh) {
-    tx = tx.addSignerKey(ownerPkh); // Enforces signature from original staking address PKH
-  }
-
-  // If locked, ensure tx validity range starts at or after the unlock time
+  let validFromMs = Date.now() - 60_000;
   if (vault.lockedUntilMs) {
     // In Cardano, validity interval lower bound translates to slot begin time.
     // The Plutus validator checks: contains (from lockedUntilMs) txInfoValidRange.
@@ -932,13 +1107,35 @@ export async function unstakeVault(
       const waitSec = Math.max(1, Math.ceil((minValidFromMs + 5_000 - Date.now()) / 1000));
       throw new Error(`Vault is unlocking. Please wait ${waitSec}s for on-chain block time to reach unlock slot.`);
     }
-    tx = tx.validFrom(Math.max(Date.now() - 60_000, minValidFromMs));
-  } else {
-    tx = tx.validFrom(Date.now() - 60_000);
+    validFromMs = Math.max(Date.now() - 60_000, minValidFromMs);
   }
-  tx = tx.validTo(Date.now() + 900_000); // 15 minute validity window
+  const validToMs = Date.now() + 900_000; // 15 minute validity window
 
-  const completedTx = await tx.complete();
+  const buildUnstakeTx = (extraOwnerUtxo?: UTxO) => {
+    let builder = lucid
+      .newTx()
+      .collectFrom(
+        extraOwnerUtxo ? [utxoWithDatum, extraOwnerUtxo] : [utxoWithDatum],
+        Data.void()
+      )
+      .attach.SpendingValidator(STAKING_VALIDATOR);
+    if (ownerPkh) {
+      builder = builder.addSignerKey(ownerPkh);
+    }
+    return builder.validFrom(validFromMs).validTo(validToMs);
+  };
+
+  let completedTx;
+  if (selectedOwnerUtxo) {
+    try {
+      completedTx = await buildUnstakeTx(selectedOwnerUtxo).complete();
+    } catch (firstErr: any) {
+      console.warn("Completing unstake tx with selectedOwnerUtxo failed, retrying without extra input:", firstErr);
+      completedTx = await buildUnstakeTx(undefined).complete();
+    }
+  } else {
+    completedTx = await buildUnstakeTx(undefined).complete();
+  }
   const signedTx = await completedTx.sign.withWallet().complete();
   const cbor = signedTx.toCBOR();
 
@@ -995,6 +1192,7 @@ export async function unstakeVault(
     await signedTx.submit();
   } catch {}
 
+  invalidateStakingUtxosCache();
   return txHash;
 }
 

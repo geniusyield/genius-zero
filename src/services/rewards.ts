@@ -291,13 +291,27 @@ export async function fetchActiveRewardPools(
       if (!blockfrostApiKey) return null;
       return getOrFetchDatumJson(dHash, async () => {
         const url = `${constants.blockfrostUrl}/scripts/datum/${dHash}`;
-        let res = await fetch(url, { headers: { project_id: blockfrostApiKey } });
-        if (res.status === 429) {
-          await new Promise((r) => setTimeout(r, 500));
-          res = await fetch(url, { headers: { project_id: blockfrostApiKey } });
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            const res = await fetch(url, { headers: { project_id: blockfrostApiKey } });
+            if (res.status === 429 || res.status >= 500) {
+              if (attempt < 3) {
+                await new Promise((r) => setTimeout(r, 450 * attempt));
+                continue;
+              }
+              return null;
+            }
+            if (!res.ok) return null;
+            return await res.json();
+          } catch {
+            if (attempt < 3) {
+              await new Promise((r) => setTimeout(r, 450 * attempt));
+              continue;
+            }
+            return null;
+          }
         }
-        if (!res.ok) return null;
-        return await res.json();
+        return null;
       });
     };
 

@@ -27,6 +27,7 @@ import {
 } from "../services/staking";
 import { FetchProgress } from "../types";
 import { ProgressBar } from "./ProgressBar";
+import { getAddressDetails } from "@lucid-evolution/lucid";
 
 interface StakingViewProps {
   onOpenWallet: () => void;
@@ -60,7 +61,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
   onOpenWallet,
   onOpenSettings,
 }) => {
-  const { wallet, settings, lucid } = useApp();
+  const { wallet, settings, lucid, cancelRefreshOrderBook } = useApp();
   const [vaults, setVaults] = useState<StakingVault[]>([]);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<FetchProgress | null>(null);
@@ -87,8 +88,9 @@ export const StakingView: React.FC<StakingViewProps> = ({
     setProgress(null);
   };
 
-  const loadVaults = async () => {
+  const loadVaults = async (forceRefresh: boolean = false) => {
     if (!lucid) return;
+    cancelRefreshOrderBook();
     setLoading(true);
     setProgress(null);
     setErrorMsg(null);
@@ -116,6 +118,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
           abortSignal: abortRef.current,
           rewardAddress: wallet.rewardAddress,
           spentRefs,
+          forceRefresh,
         }
       );
       if (!abortRef.current.aborted) {
@@ -135,9 +138,9 @@ export const StakingView: React.FC<StakingViewProps> = ({
 
   useEffect(() => {
     if (lucid) {
-      loadVaults();
+      loadVaults(false);
     }
-  }, [lucid, wallet.address, settings.network]);
+  }, [lucid, wallet.address, wallet.rewardAddress, settings.network]);
 
   const handleUnstake = async (v: StakingVault) => {
     if (!lucid) return;
@@ -170,7 +173,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
 
       // 4. Background re-check after 45s once Cardano block & Blockfrost DBSync have processed
       setTimeout(() => {
-        loadVaults();
+        loadVaults(true);
       }, 45_000);
     } catch (err: any) {
       console.error("Unstaking error:", err);
@@ -229,7 +232,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
       );
       setSuccessMsg(`Test stake created successfully on ${settings.network}! TxHash: ${txHash}`);
       setShowTestStakeModal(false);
-      setTimeout(loadVaults, 4000);
+      setTimeout(() => loadVaults(true), 4000);
     } catch (err: any) {
       console.error("Create stake error:", err);
       setErrorMsg(err.message || "Failed to create test stake.");
@@ -243,6 +246,22 @@ export const StakingView: React.FC<StakingViewProps> = ({
   const adaCount = vaults.filter((v) => v.project === "ADA" || v.project === "tADA").length;
   const myCount = vaults.filter((v) => v.isUserOwned).length;
 
+  const decodedSearchHashes = React.useMemo(() => {
+    const q = searchQuery.trim();
+    if (!q.startsWith("addr1") && !q.startsWith("addr_test1") && !q.startsWith("stake1") && !q.startsWith("stake_test1")) {
+      return null;
+    }
+    try {
+      const details = getAddressDetails(q);
+      const hashes: string[] = [];
+      if (details.paymentCredential?.hash) hashes.push(details.paymentCredential.hash.toLowerCase());
+      if (details.stakeCredential?.hash) hashes.push(details.stakeCredential.hash.toLowerCase());
+      return hashes.length > 0 ? hashes : null;
+    } catch {
+      return null;
+    }
+  }, [searchQuery]);
+
   const filteredVaults = vaults.filter((v) => {
     if (projectFilter === "MY" && !v.isUserOwned) return false;
     if (projectFilter === "GENS" && v.project !== "GENS" && v.project !== "tGENS") return false;
@@ -253,8 +272,19 @@ export const StakingView: React.FC<StakingViewProps> = ({
       const q = searchQuery.toLowerCase().trim();
       const refStr = `${v.utxoRef.txHash}#${v.utxoRef.outputIndex}`.toLowerCase();
       const pkhStr = v.ownerPkh?.toLowerCase() || "";
+      const stakePkhStr = v.ownerStakePkh?.toLowerCase() || "";
+      const addrStr = v.ownerAddress?.toLowerCase() || "";
       const projStr = v.project.toLowerCase();
-      return refStr.includes(q) || pkhStr.includes(q) || projStr.includes(q);
+      if (decodedSearchHashes && decodedSearchHashes.some((h) => h === pkhStr || h === stakePkhStr)) {
+        return true;
+      }
+      return (
+        refStr.includes(q) ||
+        pkhStr.includes(q) ||
+        stakePkhStr.includes(q) ||
+        addrStr.includes(q) ||
+        projStr.includes(q)
+      );
     }
     return true;
   });
@@ -387,7 +417,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
             {vaults.filter((v) => v.isUserOwned).length}
           </div>
           <p className="text-[11px] text-slate-500">
-            Vaults matching any payment key in your connected wallet
+            Vaults matching any payment or stake key in your connected wallet
           </p>
         </div>
 
@@ -426,7 +456,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
               </button>
             )}
             <button
-              onClick={() => loadVaults()}
+              onClick={() => loadVaults(true)}
               disabled={loading || !lucid}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#182234] border border-[#1f2d44] text-xs font-semibold text-slate-300 hover:text-white transition-colors disabled:opacity-50"
               title="Refresh all on-chain vaults at the staking contract"
@@ -516,7 +546,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
-                placeholder="Search by PKH, TxHash..."
+                placeholder="Search by Address, PKH, TxHash..."
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setCurrentPage(1); }}
                 className="w-full bg-[#182234] border border-[#1f2d44] rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition-colors font-mono"

@@ -35,7 +35,7 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
   onOpenWallet,
   onOpenSettings,
 }) => {
-  const { wallet, settings, lucid } = useApp();
+  const { wallet, settings, lucid, cancelRefreshOrderBook } = useApp();
   const [pools, setPools] = useState<RewardPool[]>([]);
   const [loading, setLoading] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -49,23 +49,41 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
   const constants = DEX_CONSTANTS[settings.network];
 
   const userStakeKeyHash = React.useMemo(() => {
-    if (!wallet.address) return null;
-    try {
-      const details = getAddressDetails(wallet.address);
-      return details.stakeCredential?.hash || details.paymentCredential?.hash || null;
-    } catch {
-      return null;
+    const candidateAddrs = [
+      wallet.rewardAddress,
+      wallet.address,
+      ...(wallet.usedAddresses || []),
+    ].filter((a): a is string => Boolean(a));
+
+    for (const addr of candidateAddrs) {
+      try {
+        const details = getAddressDetails(addr);
+        if (details.stakeCredential?.hash) {
+          return details.stakeCredential.hash.toLowerCase();
+        }
+      } catch {}
     }
-  }, [wallet.address]);
+
+    for (const addr of candidateAddrs) {
+      try {
+        const details = getAddressDetails(addr);
+        if (details.paymentCredential?.hash) {
+          return details.paymentCredential.hash.toLowerCase();
+        }
+      } catch {}
+    }
+    return null;
+  }, [wallet.rewardAddress, wallet.address, wallet.usedAddresses]);
 
   const loadPools = async () => {
     if (!lucid) return;
+    cancelRefreshOrderBook();
     setLoading(true);
     try {
       const res = await fetchActiveRewardPools(
         lucid,
         settings.network,
-        wallet.address || undefined,
+        userStakeKeyHash || wallet.rewardAddress || wallet.address || undefined,
         settings.blockfrostApiKey || undefined
       );
       setPools(res);
@@ -80,7 +98,7 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
     if (lucid) {
       loadPools();
     }
-  }, [lucid, wallet.address, settings.blockfrostApiKey]);
+  }, [lucid, userStakeKeyHash, wallet.address, wallet.rewardAddress, settings.blockfrostApiKey]);
 
   const totalUserLovelace = pools.reduce((acc, p) => acc + p.userClaimableLovelace, 0n);
   const totalUserGens = pools.reduce((acc, p) => acc + p.userClaimableGens, 0n);
