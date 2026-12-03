@@ -1,5 +1,4 @@
 import {
-  Blockfrost,
   Lucid,
   LucidEvolution,
   Network,
@@ -10,10 +9,15 @@ import {
   credentialToRewardAddress,
 } from "@lucid-evolution/lucid";
 import { NetworkType } from "../types";
-import { DEX_CONSTANTS } from "../config/dex";
+import {
+  ResolvedProviderEndpoint,
+  coerceProviderEndpoint,
+  createResilientBlockfrost,
+  providerFetch,
+} from "./provider";
 
 let lucidInstance: LucidEvolution | null = null;
-let currentApiKey = "";
+let currentProviderSignature = "";
 let currentNetwork: NetworkType = "mainnet";
 
 /**
@@ -33,26 +37,39 @@ export function toAddressBech32(rawAddr: string): string | null {
 }
 
 export async function getLucid(
-  apiKey: string,
+  providerOrApiKey: ResolvedProviderEndpoint | string,
   network: NetworkType
 ): Promise<LucidEvolution> {
   const lucidNetwork: Network = network === "mainnet" ? "Mainnet" : "Preprod";
+  const endpoint = coerceProviderEndpoint(providerOrApiKey, network);
+  if (!endpoint) {
+    throw new Error(
+      `No Cardano provider configured for ${network === "mainnet" ? "Mainnet" : "Preprod"}.`
+    );
+  }
 
-  if (lucidInstance && currentApiKey === apiKey && currentNetwork === network) {
+  const signature = `${network}|${endpoint.baseUrl}|${endpoint.apiKey}|${endpoint.authHeader}`;
+  if (
+    lucidInstance &&
+    currentProviderSignature === signature &&
+    currentNetwork === network
+  ) {
     return lucidInstance;
   }
 
-  const endpoint = DEX_CONSTANTS[network].blockfrostUrl;
-  const provider = new Blockfrost(endpoint, apiKey);
+  const provider = createResilientBlockfrost(endpoint);
 
-  // Intercept getProtocolParameters to catch HTTP errors (e.g. 402 Project Over Limit, 403, 429)
+  // Intercept getProtocolParameters to catch HTTP errors (e.g. 402 Over Limit, 401/403, 404, 429)
   // before @lucid-evolution/provider attempts to parse undefined properties into BigInt.
   const origGetProtocolParameters = provider.getProtocolParameters.bind(provider);
   provider.getProtocolParameters = async () => {
     try {
-      const res = await fetch(`${endpoint}/epochs/latest/parameters`, {
-        headers: { project_id: apiKey },
-      });
+      const res = await providerFetch(
+        endpoint,
+        "/epochs/latest/parameters",
+        { method: "GET" },
+        { maxRetries: 2, timeoutMs: 12_000 }
+      );
       if (!res.ok) {
         let body: any = null;
         try {
@@ -60,35 +77,48 @@ export async function getLucid(
         } catch {}
         const status = res.status || body?.status_code;
         const msg = body?.message || body?.error || res.statusText;
+        const netLabel = network === "mainnet" ? "Mainnet" : "Preprod";
         if (status === 402) {
           throw new Error(
-            `Blockfrost project over daily limit (50,000 requests). Reset occurs at 00:00 UTC, or configure a new Blockfrost ${network === "mainnet" ? "Mainnet" : "Preprod"} project key in Settings.`
+            `${endpoint.label} project over daily limit. Configure another ${netLabel} provider key or endpoint in Settings.`
           );
         }
-        if (status === 403) {
+        if (status === 401 || status === 403) {
           throw new Error(
-            `Invalid Blockfrost project key for ${network}. Please check your API key in Settings.`
+            `Invalid ${endpoint.label} credentials for ${netLabel}. Please check your provider configuration in Settings.`
+          );
+        }
+        if (status === 404) {
+          throw new Error(
+            `${endpoint.label} endpoint returned 404 for /epochs/latest/parameters. Check your base URL in Settings.`
           );
         }
         if (status === 429) {
           throw new Error(
-            `Blockfrost rate limit exceeded (too many requests per second). Please slow down and try again.`
+            `${endpoint.label} rate limit exceeded (too many requests per second). Please slow down and try again.`
           );
         }
-        throw new Error(`Blockfrost API error (${status}): ${msg}`);
+        throw new Error(`${endpoint.label} API error (${status}): ${msg}`);
       }
     } catch (fetchErr: any) {
-      if (fetchErr.message && fetchErr.message.includes("Blockfrost")) {
+      if (
+        fetchErr?.message &&
+        (fetchErr.message.includes(endpoint.label) ||
+          fetchErr.message.includes("Settings") ||
+          fetchErr.message.includes("rate limit"))
+      ) {
         throw fetchErr;
       }
-      throw new Error(`Failed to reach Blockfrost: ${fetchErr?.message || "Network error"}`);
+      throw new Error(
+        `Failed to reach ${endpoint.label}: ${fetchErr?.message || "Network error"}`
+      );
     }
     return origGetProtocolParameters();
   };
 
   lucidInstance = await Lucid(provider, lucidNetwork);
   patchProviderEvaluation(lucidInstance);
-  currentApiKey = apiKey;
+  currentProviderSignature = signature;
   currentNetwork = network;
 
   return lucidInstance;
@@ -130,7 +160,7 @@ export function patchProviderEvaluation(lucid: LucidEvolution) {
 
 export function resetLucid() {
   lucidInstance = null;
-  currentApiKey = "";
+  currentProviderSignature = "";
 }
 
 export interface AvailableWallet {

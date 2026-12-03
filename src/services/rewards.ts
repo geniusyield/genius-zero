@@ -2,6 +2,11 @@ import { getAddressDetails, LucidEvolution, UTxO, CML, fromHex } from "@lucid-ev
 import { NetworkType } from "../types";
 import { DEX_CONSTANTS, DEFAULT_MAINNET_TOKENS } from "../config/dex";
 import { getOrFetchDatumJson, getOrFetchGistJson } from "./cache";
+import {
+  ResolvedProviderEndpoint,
+  coerceProviderEndpoint,
+  providerFetch,
+} from "./provider";
 
 export interface RewardAsset {
   unit: string;
@@ -32,6 +37,8 @@ export interface RewardPool {
   userClaimedGens?: bigint;
   userClaimedGensX?: bigint;
   userClaimedTokens?: RewardAsset[];
+  chainComplete?: boolean;
+  chainError?: string;
 }
 
 export interface UserRewardsSummary {
@@ -200,7 +207,7 @@ export async function loadRewardsSnapshot(
     if (type === "vault-staking" && vsSnapshotCache) return vsSnapshotCache;
     if (type === "accelerated-yield" && aySnapshotCache) return aySnapshotCache;
 
-    const res = await fetch(`/data/rewards-${type}.json`, { cache: "no-cache" });
+    const res = await fetch(`./data/rewards-${type}.json`, { cache: "no-cache" });
     if (!res.ok) return null;
     const raw: any = await res.json();
     const data: RewardSnapshot = {
@@ -211,7 +218,7 @@ export async function loadRewardsSnapshot(
     else aySnapshotCache = data;
     return data;
   } catch (err) {
-    console.warn(`Failed to fetch /data/rewards-${type}.json:`, err);
+    console.warn(`Failed to fetch ./data/rewards-${type}.json:`, err);
     return null;
   }
 }
@@ -232,9 +239,11 @@ export async function fetchActiveRewardPools(
   lucid: LucidEvolution,
   network: NetworkType,
   userAddress?: string,
-  blockfrostApiKey?: string
+  providerOrKey?: ResolvedProviderEndpoint | string | null,
+  abortSignal?: { aborted: boolean }
 ): Promise<RewardPool[]> {
   const constants = DEX_CONSTANTS[network];
+  const endpoint = coerceProviderEndpoint(providerOrKey, network);
   const rewardsAddr = constants.rewardsAddr;
   const gensUnit = DEFAULT_MAINNET_TOKENS[1].unit;
   const gensXUnit = "fbae99b8679369079a7f6f0da14a2cf1c2d6bfd3afdf3a96a64ab67a0014df1047454e5358";
@@ -252,13 +261,17 @@ export async function fetchActiveRewardPools(
     loadRewardsSnapshot("vault-staking"),
     loadRewardsSnapshot("accelerated-yield"),
   ]);
+  if (abortSignal?.aborted) return [];
 
   // Determine user's stake credential (pkh)
   let userSkh: string | null = null;
   if (userAddress) {
     try {
       const details = getAddressDetails(userAddress);
-      userSkh = details.stakeCredential?.hash || details.paymentCredential?.hash || null;
+      userSkh =
+        details.stakeCredential?.hash?.toLowerCase() ||
+        details.paymentCredential?.hash?.toLowerCase() ||
+        null;
     } catch {
       if (/^[0-9a-fA-F]{56}$/.test(userAddress)) {
         userSkh = userAddress.toLowerCase();
@@ -269,6 +282,7 @@ export async function fetchActiveRewardPools(
   const pools: RewardPool[] = [];
 
   for (const utxo of scriptUtxos) {
+    if (abortSignal?.aborted) return [];
     // Skip dust UTxOs without datum
     if (!utxo.datum && !utxo.datumHash) {
       continue;
@@ -288,35 +302,25 @@ export async function fetchActiveRewardPools(
     let infoString = `${poolType} (${utxo.txHash.slice(0, 10)}...#${utxo.outputIndex})`;
 
     const fetchBlockfrostDatumJson = async (dHash: string): Promise<any | null> => {
-      if (!blockfrostApiKey) return null;
+      if (!endpoint || abortSignal?.aborted) return null;
       return getOrFetchDatumJson(dHash, async () => {
-        const url = `${constants.blockfrostUrl}/scripts/datum/${dHash}`;
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          try {
-            const res = await fetch(url, { headers: { project_id: blockfrostApiKey } });
-            if (res.status === 429 || res.status >= 500) {
-              if (attempt < 3) {
-                await new Promise((r) => setTimeout(r, 450 * attempt));
-                continue;
-              }
-              return null;
-            }
-            if (!res.ok) return null;
-            return await res.json();
-          } catch {
-            if (attempt < 3) {
-              await new Promise((r) => setTimeout(r, 450 * attempt));
-              continue;
-            }
-            return null;
-          }
+        try {
+          const res = await providerFetch(
+            endpoint,
+            `/scripts/datum/${dHash}`,
+            { method: "GET" },
+            { timeoutMs: 15_000 }
+          );
+          if (!res.ok) return null;
+          return await res.json();
+        } catch {
+          return null;
         }
-        return null;
       });
     };
 
-    // Try fetching datum from Blockfrost if datumHash is present
-    if (utxo.datumHash && blockfrostApiKey) {
+    // Try fetching datum from provider if datumHash is present
+    if (utxo.datumHash && endpoint) {
       try {
         const datumJson = await fetchBlockfrostDatumJson(utxo.datumHash);
         if (datumJson) {
@@ -385,10 +389,17 @@ export async function fetchActiveRewardPools(
       userSkh && rewardMap[userSkh] ? { ...rewardMap[userSkh] } : {};
     let lastWithdrawnAlloc: Record<string, number> | null = null;
     let userClaimed = false;
+    let chainComplete = true;
+    let chainError: string | undefined;
+
+    if (!snapshot) {
+      chainComplete = false;
+      chainError = "Could not load rewards snapshot data.";
+    }
 
     // Traverse on-chain datum chain ONLY back to snapshot.datumHash, then replay post-snapshot
     // TopUp and Withdraw actions in chronological order (oldest -> newest).
-    if (userSkh && utxo.datumHash && blockfrostApiKey && snapshot?.datumHash) {
+    if (userSkh && utxo.datumHash && endpoint && snapshot?.datumHash) {
       type PostSnapshotStep =
         | { kind: "withdraw"; pkh: string }
         | { kind: "topup"; gistUrl: string };
@@ -398,12 +409,21 @@ export async function fetchActiveRewardPools(
       let depth = 0;
 
       while (curDatumHash && curDatumHash !== snapshot.datumHash && depth < 5000) {
+        if (abortSignal?.aborted) break;
         depth++;
         try {
           const dJson = await fetchBlockfrostDatumJson(curDatumHash);
-          if (!dJson) break;
+          if (!dJson) {
+            chainComplete = false;
+            chainError = "Provider rate-limited or failed while syncing recent reward history.";
+            break;
+          }
           const dFields = dJson?.json_value?.fields;
-          if (!dFields || dFields.length < 4) break;
+          if (!dFields || dFields.length < 4) {
+            chainComplete = false;
+            chainError = "Provider rate-limited or failed while syncing recent reward history.";
+            break;
+          }
 
           const lastAction = dFields[3];
           if (lastAction?.constructor === 1 && lastAction?.fields?.[0]?.bytes) {
@@ -428,14 +448,24 @@ export async function fetchActiveRewardPools(
             curDatumHash = null;
           }
         } catch {
+          chainComplete = false;
+          chainError = "Provider rate-limited or failed while syncing recent reward history.";
           break;
         }
+      }
+
+      if (abortSignal?.aborted) return [];
+
+      if (curDatumHash !== snapshot.datumHash) {
+        chainComplete = false;
+        chainError = chainError || "Could not reach rewards snapshot checkpoint.";
       }
 
       const stepsChronological = stepsNewestFirst.reverse();
       const lowerSkh = userSkh.toLowerCase();
 
       for (const step of stepsChronological) {
+        if (abortSignal?.aborted) return [];
         if (step.kind === "withdraw") {
           if (step.pkh === lowerSkh) {
             lastWithdrawnAlloc = { ...userAlloc };
@@ -471,13 +501,19 @@ export async function fetchActiveRewardPools(
                   }
                 }
               }
+            } else {
+              chainComplete = false;
+              chainError = "Failed to fetch a recent reward distribution Gist.";
             }
           } catch {
-            // ignore individual Gist fetch errors
+            chainComplete = false;
+            chainError = "Failed to fetch a recent reward distribution Gist.";
           }
         }
       }
     }
+
+    if (abortSignal?.aborted) return [];
 
     if (localSessionClaimed && !userClaimed) {
       lastWithdrawnAlloc = { ...userAlloc };
@@ -576,6 +612,8 @@ export async function fetchActiveRewardPools(
       userClaimedGens,
       userClaimedGensX,
       userClaimedTokens,
+      chainComplete,
+      chainError,
     });
   }
 
@@ -636,10 +674,14 @@ export interface SignAndSubmitClaimParams {
   walletApi: any;
   txCbor: string;
   blockfrostApiKey?: string;
+  providerEndpoint?: ResolvedProviderEndpoint | null;
 }
 
 export async function signAndSubmitClaimTransaction(params: SignAndSubmitClaimParams): Promise<{ txHash: string }> {
-  const constants = DEX_CONSTANTS[params.network];
+  const endpoint = coerceProviderEndpoint(
+    params.providerEndpoint ?? params.blockfrostApiKey,
+    params.network
+  );
 
   // 1. Request user signature witness via CIP-30 wallet
   const userWitnessCbor = await params.walletApi.signTx(params.txCbor, true);
@@ -657,18 +699,22 @@ export async function signAndSubmitClaimTransaction(params: SignAndSubmitClaimPa
   try {
     txHash = await params.walletApi.submitTx(finalTxCbor);
   } catch (walletErr) {
-    console.warn("Wallet submitTx failed, falling back to Blockfrost direct submit:", walletErr);
-    if (!params.blockfrostApiKey) {
+    console.warn("Wallet submitTx failed, falling back to provider direct submit:", walletErr);
+    if (!endpoint) {
       throw walletErr;
     }
-    const bfSubmitRes = await fetch(`${constants.blockfrostUrl}/tx/submit`, {
-      method: "POST",
-      headers: {
-        "project_id": params.blockfrostApiKey,
-        "Content-Type": "application/cbor",
+    const bfSubmitRes = await providerFetch(
+      endpoint,
+      "/tx/submit",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/cbor",
+        },
+        body: new Blob([fromHex(finalTxCbor) as any], { type: "application/cbor" }),
       },
-      body: new Blob([fromHex(finalTxCbor) as any], { type: "application/cbor" }),
-    });
+      { maxRetries: 2, timeoutMs: 20_000 }
+    );
     if (!bfSubmitRes.ok) {
       const errBody = await bfSubmitRes.text();
       throw new Error(`Transaction submission failed: ${errBody}`);
@@ -687,6 +733,7 @@ export interface ClaimRewardsParams {
   changeAddress: string;
   claimServiceUrl?: string;
   blockfrostApiKey?: string;
+  providerEndpoint?: ResolvedProviderEndpoint | null;
 }
 
 export async function executeClaimRewards(params: ClaimRewardsParams): Promise<{ txHash: string }> {
@@ -703,6 +750,7 @@ export async function executeClaimRewards(params: ClaimRewardsParams): Promise<{
     walletApi: params.walletApi,
     txCbor: prepared.cbor,
     blockfrostApiKey: params.blockfrostApiKey,
+    providerEndpoint: params.providerEndpoint,
   });
 }
 

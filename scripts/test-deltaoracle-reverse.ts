@@ -2,8 +2,6 @@ import fs from "fs";
 import path from "path";
 import assert from "assert";
 import {
-  Blockfrost,
-  Lucid,
   fromText,
   fromHex,
   toHex,
@@ -15,6 +13,7 @@ import {
   type UTxO,
   type OutRef,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
 import { DEX_CONSTANTS } from "../src/config/dex";
 import {
   createLiquidityVault,
@@ -26,26 +25,7 @@ import {
 } from "../src/services/oracle";
 import { LiquidityVault } from "../src/types/index";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-loadEnv();
+loadScriptEnv();
 
 const WALLET_A_FILE = path.resolve(process.cwd(), "test-wallet-preprod.json");
 const WALLET_B_FILE = path.resolve(process.cwd(), "test-wallet-b-preprod.json");
@@ -71,10 +51,8 @@ async function waitForScriptUtxo(
 }
 
 async function run() {
-  const blockfrostKey = process.env.BLOCKFROST_API_KEY_PREPROD;
-  const endpoint = DEX_CONSTANTS.preprod.blockfrostUrl;
-  const lucidA = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
-  const lucidB = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
+  const { lucid: lucidA } = await createScriptLucid("preprod");
+  const { lucid: lucidB } = await createScriptLucid("preprod");
 
   const walletAData = JSON.parse(fs.readFileSync(WALLET_A_FILE, "utf-8"));
   lucidA.selectWallet.fromSeed(walletAData.seedPhrase);

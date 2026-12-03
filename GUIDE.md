@@ -5,7 +5,7 @@ This step-by-step guide explains how to use **Genius Zero** to withdraw your ass
 > [!CAUTION]
 > **Security First — Protect Your Recovery Phrase**
 > - Genius Zero will **never** ask for your 12/15/24-word recovery phrase, seed words, or private spending password on the website.
-> - **Never** share your recovery phrase, private keys, or Blockfrost API key with anyone offering "support" in DMs, Telegram, Discord, or X.
+> - **Never** share your recovery phrase, private keys, or provider API keys (Demeter / Blockfrost) with anyone offering "support" in DMs, Telegram, Discord, or X.
 > - You only ever sign transactions inside your own Cardano browser wallet extension (`Eternl`, `Lace`, `Vespr`, etc.).
 
 ---
@@ -18,21 +18,30 @@ This step-by-step guide explains how to use **Genius Zero** to withdraw your ass
 
 ---
 
-## Step 1: Obtain a Free Blockfrost API Key (2 Minutes)
+## Step 1: Connect a Free Cardano Provider via Demeter (2 Minutes)
 
-Because Genius Zero runs entirely in your browser without a central Genius Yield database, it queries the Cardano blockchain directly using your own free **Blockfrost API key**.
+Because Genius Zero runs entirely in your browser without a central Genius Yield database, it queries the Cardano blockchain directly through a **Blockfrost-compatible RPC provider**.
 
-1. Go to **[https://blockfrost.io](https://blockfrost.io)** and create a free account (or log in).
-2. In your Blockfrost dashboard, click **Add project** (or **+ Create project**).
-3. Enter any project name (for example, `genius-zero`) and select **Cardano Mainnet** as the network.
-4. Copy the generated **Project ID** — it starts with `mainnet...` (for example, `mainnetAbCdEf123456...`).
-5. Open **[https://genius-zero.netlify.app](https://genius-zero.netlify.app)** (or your own self-hosted copy).
-6. Click the **Settings ⚙️** button in the top-right corner (or click **Configure Key** on the yellow banner):
+> [!IMPORTANT]
+> **Blockfrost Shutdown Notice:** Blockfrost is winding down its hosted public APIs (Preview closes **December 15, 2026**, Preprod closes **December 30, 2026**, and Mainnet closes **January 31, 2027**). **Demeter** (recommended by both Blockfrost and IOG) provides a free Blockfrost-compatible API and is the default provider in Genius Zero.
+
+1. Go to **[https://demeter.run](https://demeter.run)** and create a free account (note: Demeter's free tier allows up to 5 requests/second and requires enrolling in a free plan after 30 days).
+2. In your Demeter project console, add a **Cardano Blockfrost API** resource for **Cardano Mainnet**.
+3. Copy either:
+   - your **Demeter API Key** (`dmtr_...`), **or**
+   - your **Authenticated Host URL** (`https://<key>.cardano-mainnet.blockfrost-m1.dmtr.host`).
+4. Open **[https://genius-zero.netlify.app](https://genius-zero.netlify.app)** (or your own self-hosted copy).
+5. Click the **Settings ⚙️** button in the top-right corner (or click **Configure Provider** on the yellow banner):
    - Verify that **Active Network** is set to **Cardano Mainnet**.
-   - Paste your `mainnet...` Project ID into the **Blockfrost API Key (Mainnet)** field.
-   - Click **Save Configuration**.
+   - Keep the **Demeter (Recommended)** preset selected.
+   - Paste your Demeter API key (`dmtr_...`) — or paste your full Authenticated Host URL — into the **Demeter API Key** field.
+   - Click **Test Connection** to verify connectivity and current Cardano epoch, then click **Save & Connect**.
 
-*Privacy note: Your Blockfrost API key is stored exclusively in your own browser's `localStorage`. It is never sent to any third-party analytics or tracking server.*
+### Self-Hosting & Other Compatible Endpoints (Optional)
+- **Dolos (Mini-Blockfrost) / Yaci Store / Blockfrost RYO:** In **Settings ⚙️**, choose the **Custom URL** preset and enter your endpoint's base URL (e.g. `http://localhost:3000`, or `https://...` with optional API key). Note that Genius Zero sends requests directly to the configured base URL without appending `/api/v0` (include `/api/v0` if your server mounts routes there, such as Dolos with `route_prefix = "/api/v0"`).
+- **Existing Blockfrost Project IDs:** Until the Blockfrost shutdown dates above, you can still use an existing `mainnet...` / `preprod...` key under the **Blockfrost (Legacy)** preset.
+
+*Privacy note: Your provider URLs and API keys are stored exclusively in your own browser's `localStorage`. They are never sent to any third-party analytics or tracking server.*
 
 ---
 
@@ -131,5 +140,5 @@ If you encounter a technical issue while unstaking or claiming rewards, please o
 **[https://github.com/geniusyield/genius-zero/issues](https://github.com/geniusyield/genius-zero/issues)**
 
 **Remember: GitHub Issues are public!**
-- **DO NOT** include your seed phrase, private keys, spending password, or Blockfrost API key.
+- **DO NOT** include your seed phrase, private keys, spending password, or Demeter / Blockfrost API keys.
 - **DO** include your wallet name/version (e.g., `Eternl v2.2`, `Lace`), which tab/action failed, any error text shown on screen, and (if helpful) your public stake address (`stake1...`) or transaction hash.

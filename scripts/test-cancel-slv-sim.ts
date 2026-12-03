@@ -1,8 +1,6 @@
 import fs from "fs";
 import path from "path";
 import {
-  Blockfrost,
-  Lucid,
   generatePrivateKey,
   keyHashToCredential,
   credentialToAddress,
@@ -11,35 +9,14 @@ import {
   Constr,
   Data,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
 import { DEX_CONSTANTS } from "../src/config/dex";
 import { fetchSlvRefUTxOs, decodePlutusAddress } from "../src/contracts/slv";
 import { patchProviderEvaluation } from "../src/services/lucid";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) process.env[key.trim()] = val;
-        }
-      }
-    }
-  }
-}
-loadEnv();
+loadScriptEnv();
 
 async function run() {
-  const key =
-    process.env.VITE_BLOCKFROST_API_KEY_MAINNET ||
-    process.env.BLOCKFROST_API_KEY_MAINNET;
-  if (!key) throw new Error("Missing Blockfrost API key");
-
   try {
     console.log("=== SLV Cancellation Simulation Test ===");
   const origFetch = globalThis.fetch;
@@ -60,11 +37,7 @@ async function run() {
     return resp;
   };
 
-  const lucid = await Lucid(
-    new Blockfrost("https://cardano-mainnet.blockfrost.io/api/v0", key),
-    "Mainnet"
-  );
-  patchProviderEvaluation(lucid);
+  const { lucid } = await createScriptLucid("mainnet");
 
   const constants = DEX_CONSTANTS.mainnet;
 

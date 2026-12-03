@@ -37,8 +37,6 @@ import fs from "fs";
 import path from "path";
 import assert from "assert";
 import {
-  Blockfrost,
-  Lucid,
   fromText,
   fromHex,
   toHex,
@@ -50,6 +48,7 @@ import {
   type UTxO,
   type OutRef,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
 import { DEX_CONSTANTS } from "../src/config/dex";
 import {
   decodePlutusAddress,
@@ -75,27 +74,8 @@ import {
 } from "../src/services/oracle";
 import { LiquidityVault } from "../src/types/index";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-
-loadEnv();
+  // Load env before importing or running checks that depend on env
+  loadScriptEnv();
 
 const WALLET_A_FILE = path.resolve(process.cwd(), "test-wallet-preprod.json");
 const WALLET_B_FILE = path.resolve(process.cwd(), "test-wallet-b-preprod.json");
@@ -290,20 +270,9 @@ async function main() {
   runMathAndCryptoTests();
   await runOracleDivergenceTests();
 
-  const blockfrostKey =
-    process.env.VITE_BLOCKFROST_API_KEY_PREPROD ||
-    process.env.BLOCKFROST_API_KEY_PREPROD ||
-    process.env.BLOCKFROST_API_KEY;
-
-  if (!blockfrostKey) {
-    throw new Error("Missing BLOCKFROST_API_KEY_PREPROD. Please configure it in .env.");
-  }
-
-  const endpoint = DEX_CONSTANTS.preprod.blockfrostUrl;
-  console.log("Connecting to Preprod via Blockfrost:", endpoint);
-
-  const lucidA = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
-  const lucidB = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
+  const { lucid: lucidA, endpoint } = await createScriptLucid("preprod");
+  const { lucid: lucidB } = await createScriptLucid("preprod");
+  console.log(`Connected to Preprod via ${endpoint.label}`);
 
   if (!fs.existsSync(WALLET_A_FILE)) {
     throw new Error(`Wallet A file not found: ${WALLET_A_FILE}`);

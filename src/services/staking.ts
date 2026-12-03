@@ -11,6 +11,11 @@ import {
 import { NetworkType, FetchProgress } from "../types";
 import { DEX_CONSTANTS } from "../config/dex";
 import { getOrFetchDatum, getOrFetchTx } from "./cache";
+import {
+  ResolvedProviderEndpoint,
+  coerceProviderEndpoint,
+  providerFetch,
+} from "./provider";
 
 // Pinned PlutusV1 Staking Validator Script from Genius Yield Core
 export const STAKING_VALIDATOR = {
@@ -47,7 +52,7 @@ export async function loadStaticStakingDatums(): Promise<Record<string, string>>
   if (staticStakingDatumsPromise) return staticStakingDatumsPromise;
   staticStakingDatumsPromise = (async () => {
     try {
-      const res = await fetch("/data/staking-datums.json");
+      const res = await fetch("./data/staking-datums.json");
       if (!res.ok) return {};
       const data = await res.json();
       if (data && typeof data === "object") {
@@ -55,7 +60,7 @@ export async function loadStaticStakingDatums(): Promise<Record<string, string>>
         return staticStakingDatumsCache;
       }
     } catch (err) {
-      console.warn("Could not load /data/staking-datums.json:", err);
+      console.warn("Could not load ./data/staking-datums.json:", err);
     }
     return {};
   })();
@@ -403,55 +408,34 @@ async function parseStakingUtxo(
   }
 }
 
-async function fetchBlockfrostPageWithRetry(
-  url: string,
-  blockfrostApiKey: string,
-  maxRetries: number = 3
+async function fetchProviderPageWithRetry(
+  endpoint: ResolvedProviderEndpoint,
+  path: string
 ): Promise<any[]> {
-  let lastError: any = null;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      const res = await fetch(url, {
-        headers: { project_id: blockfrostApiKey },
-      });
-      if (res.status === 404) {
-        return [];
-      }
-      if (res.status === 429 || res.status >= 500) {
-        await new Promise((r) => setTimeout(r, 450 * attempt));
-        continue;
-      }
-      if (!res.ok) {
-        return [];
-      }
-      const data = await res.json();
-      return Array.isArray(data) ? data : [];
-    } catch (err) {
-      lastError = err;
-      if (attempt < maxRetries) {
-        await new Promise((r) => setTimeout(r, 450 * attempt));
-      }
+  try {
+    const res = await providerFetch(endpoint, path, { method: "GET" });
+    if (res.status === 404 || !res.ok) {
+      return [];
     }
+    const data = await res.json();
+    return Array.isArray(data) ? data : [];
+  } catch (err) {
+    console.warn(`${endpoint.label} page fetch failed after retries:`, path, err);
+    return [];
   }
-  if (lastError) {
-    console.warn("Blockfrost page fetch failed after retries:", url, lastError);
-  }
-  return [];
 }
 
 /**
- * Fast parallel batch fetch of all UTxOs at an address from Blockfrost.
- * 3,600 UTxOs take only ~1.5s total across 37 requests.
+ * Fast parallel batch fetch of all UTxOs at an address from a Blockfrost-compatible provider.
  */
 export async function fetchAllAddressUtxos(
-  blockfrostUrl: string,
-  blockfrostApiKey: string,
+  endpoint: ResolvedProviderEndpoint,
   address: string,
   onProgress?: (progress: FetchProgress) => void,
   abortSignal?: { aborted: boolean },
   forceRefresh?: boolean
 ): Promise<any[]> {
-  const cacheKey = `${blockfrostUrl}:${address}`;
+  const cacheKey = `${endpoint.baseUrl}:${address}`;
   const cached = rawAddressUtxosCache.get(cacheKey);
   if (!forceRefresh && cached && Date.now() - cached.timestamp < RAW_UTXOS_CACHE_TTL_MS && cached.utxos.length > 0) {
     onProgress?.({
@@ -466,7 +450,7 @@ export async function fetchAllAddressUtxos(
   const allUtxos: any[] = [];
   const countPerPage = 100;
   let page = 1;
-  const batchSize = 4; // 4 parallel requests = 400 UTxOs per batch
+  const batchSize = endpoint.isDemeter ? 2 : 4;
 
   while (true) {
     if (abortSignal?.aborted) break;
@@ -478,9 +462,9 @@ export async function fetchAllAddressUtxos(
 
     try {
       const pagePromises = pageNumbers.map((p) =>
-        fetchBlockfrostPageWithRetry(
-          `${blockfrostUrl}/addresses/${address}/utxos?count=${countPerPage}&page=${p}`,
-          blockfrostApiKey
+        fetchProviderPageWithRetry(
+          endpoint,
+          `/addresses/${address}/utxos?count=${countPerPage}&page=${p}`
         )
       );
 
@@ -609,7 +593,7 @@ export async function fetchUserStakingVaults(
   walletTokenUnits: string[],
   userPkhs: string[] = [],
   userAddresses: string[] = [],
-  blockfrostApiKey?: string,
+  providerOrKey?: ResolvedProviderEndpoint | string | null,
   onProgress?: (progress: FetchProgress) => void,
   options?: {
     forceFullScan?: boolean;
@@ -620,6 +604,7 @@ export async function fetchUserStakingVaults(
   }
 ): Promise<StakingVault[]> {
   const constants = DEX_CONSTANTS[network];
+  const providerEndpoint = coerceProviderEndpoint(providerOrKey, network);
   const stakingAddr = constants.stakingAddr;
   const vaults: StakingVault[] = [];
   const processedOutRefs = new Set<string>();
@@ -657,10 +642,9 @@ export async function fetchUserStakingVaults(
   const rawUtxosByTxHash = new Map<string, any[]>();
   const scriptTxHashes = new Set<string>();
 
-  if (blockfrostApiKey) {
+  if (providerEndpoint) {
     rawUtxos = await fetchAllAddressUtxos(
-      constants.blockfrostUrl,
-      blockfrostApiKey,
+      providerEndpoint,
       stakingAddr,
       onProgress,
       options?.abortSignal,
@@ -710,9 +694,9 @@ export async function fetchUserStakingVaults(
         try {
           let accPage = 1;
           while (accPage <= 5) {
-            const accAddrs: { address: string }[] = await fetchBlockfrostPageWithRetry(
-              `${constants.blockfrostUrl}/accounts/${stakeAddress}/addresses?count=100&page=${accPage}`,
-              blockfrostApiKey
+            const accAddrs: { address: string }[] = await fetchProviderPageWithRetry(
+              providerEndpoint,
+              `/accounts/${stakeAddress}/addresses?count=100&page=${accPage}`
             );
             if (!Array.isArray(accAddrs) || accAddrs.length === 0) break;
 
@@ -767,8 +751,10 @@ export async function fetchUserStakingVaults(
       }
 
       const fetchAddrTxPage = async (addr: string, pageNum: number): Promise<{ tx_hash: string }[]> => {
-        const url = `${constants.blockfrostUrl}/addresses/${addr}/transactions?count=100&page=${pageNum}&order=desc`;
-        return await fetchBlockfrostPageWithRetry(url, blockfrostApiKey);
+        return await fetchProviderPageWithRetry(
+          providerEndpoint,
+          `/addresses/${addr}/transactions?count=100&page=${pageNum}&order=desc`
+        );
       };
 
       if (addressesToScan.length > 0) {
@@ -902,14 +888,13 @@ export async function fetchUserStakingVaults(
 
           try {
             const datumHex = await getOrFetchDatum(matchRaw.data_hash, async () => {
-              if (blockfrostApiKey) {
+              if (providerEndpoint) {
                 try {
-                  const datumUrl = `${constants.blockfrostUrl}/scripts/datum/${matchRaw.data_hash}/cbor`;
-                  let resp = await fetch(datumUrl, { headers: { project_id: blockfrostApiKey } });
-                  if (resp.status === 429) {
-                    await new Promise((r) => setTimeout(r, 500));
-                    resp = await fetch(datumUrl, { headers: { project_id: blockfrostApiKey } });
-                  }
+                  const resp = await providerFetch(
+                    providerEndpoint,
+                    `/scripts/datum/${matchRaw.data_hash}/cbor`,
+                    { method: "GET" }
+                  );
                   if (resp.ok) {
                     const data = await resp.json();
                     if (data?.cbor) return data.cbor;

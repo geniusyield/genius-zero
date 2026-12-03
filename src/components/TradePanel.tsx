@@ -41,6 +41,7 @@ export const TradePanel: React.FC<TradePanelProps> = ({
     activePair,
     wallet,
     settings,
+    providerConfigured,
     placeOrder,
     fillOrder,
     actionPending,
@@ -184,7 +185,7 @@ export const TradePanel: React.FC<TradePanelProps> = ({
     clearError();
     setSubmittedTx(null);
 
-    if (!settings.blockfrostApiKey) {
+    if (!providerConfigured) {
       onOpenSettings();
       return;
     }
@@ -286,7 +287,7 @@ export const TradePanel: React.FC<TradePanelProps> = ({
     clearError();
     setSubmittedTx(null);
 
-    if (!settings.blockfrostApiKey) {
+    if (!providerConfigured) {
       onOpenSettings();
       return;
     }
@@ -621,13 +622,13 @@ export const TradePanel: React.FC<TradePanelProps> = ({
 
           {/* Submit Button */}
           <div className="pt-2 mt-auto">
-            {!settings.blockfrostApiKey ? (
+            {!providerConfigured ? (
               <button
                 type="button"
                 onClick={onOpenSettings}
                 className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm transition-all shadow-lg shadow-amber-500/20"
               >
-                Configure Blockfrost Key
+                Configure Cardano Provider
               </button>
             ) : !wallet.connected ? (
               <button
@@ -916,13 +917,13 @@ export const TradePanel: React.FC<TradePanelProps> = ({
 
                 {/* Action Button */}
                 <div className="pt-2 mt-auto">
-                  {!settings.blockfrostApiKey ? (
+                  {!providerConfigured ? (
                     <button
                       type="button"
                       onClick={onOpenSettings}
                       className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-sm transition-all shadow-lg shadow-amber-500/20"
                     >
-                      Configure Blockfrost Key
+                      Configure Cardano Provider
                     </button>
                   ) : !wallet.connected ? (
                     <button

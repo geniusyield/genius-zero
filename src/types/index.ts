@@ -72,11 +72,21 @@ export interface WalletState {
   error: string | null;
 }
 
+export type ProviderPreset = "demeter" | "custom" | "blockfrost";
+
+export interface NetworkProviderConfig {
+  preset: ProviderPreset;
+  url: string;
+  apiKey: string;
+}
+
 export interface AppSettings {
   network: NetworkType;
   blockfrostApiKey: string;
   blockfrostApiKeyMainnet?: string;
   blockfrostApiKeyPreprod?: string;
+  providerMainnet?: NetworkProviderConfig;
+  providerPreprod?: NetworkProviderConfig;
   customTokens: TokenInfo[];
   autoRefreshInterval: number; // in seconds, 0 = disabled
 }

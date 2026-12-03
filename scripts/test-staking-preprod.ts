@@ -31,8 +31,6 @@ import fs from "fs";
 import path from "path";
 import assert from "assert";
 import {
-  Blockfrost,
-  Lucid,
   paymentCredentialOf,
   scriptFromNative,
   mintingPolicyToId,
@@ -43,6 +41,8 @@ import {
   type UTxO,
   type OutRef,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
+import { providerFetch, type ResolvedProviderEndpoint } from "../src/services/provider";
 import { DEX_CONSTANTS } from "../src/config/dex";
 import {
   STAKING_VALIDATOR,
@@ -53,27 +53,7 @@ import {
   StakingVault,
 } from "../src/services/staking";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-
-loadEnv();
+loadScriptEnv();
 
 const WALLET_A_FILE = path.resolve(process.cwd(), "test-wallet-preprod.json");
 const WALLET_B_FILE = path.resolve(process.cwd(), "test-wallet-b-preprod.json");
@@ -116,16 +96,15 @@ async function waitForScriptUtxo(lucid: LucidEvolution, txHash: string, outputIn
 }
 
 async function waitForScriptUtxoConsumed(
-  endpoint: string,
-  blockfrostKey: string,
+  endpoint: ResolvedProviderEndpoint,
   txHash: string,
   outputIndex = 0,
   maxAttempts = 35
 ): Promise<void> {
   for (let i = 0; i < maxAttempts; i++) {
     try {
-      const res = await fetch(`${endpoint}/txs/${txHash}/utxos`, {
-        headers: { project_id: blockfrostKey },
+      const res = await providerFetch(endpoint, `/txs/${txHash}/utxos`, {
+        method: "GET",
       });
       if (res.ok) {
         const data = await res.json();
@@ -145,17 +124,6 @@ async function main() {
   console.log("   Genius Zero — Preprod Staking & Unstaking Integration Tests          ");
   console.log("========================================================================\n");
 
-  const blockfrostKey =
-    process.env.VITE_BLOCKFROST_API_KEY_PREPROD ||
-    process.env.BLOCKFROST_API_KEY_PREPROD ||
-    process.env.BLOCKFROST_API_KEY;
-
-  if (!blockfrostKey || !blockfrostKey.startsWith("preprod")) {
-    console.error("❌ Missing or invalid Preprod Blockfrost API key! Must start with 'preprod...'");
-    process.exit(1);
-  }
-
-  const endpoint = DEX_CONSTANTS.preprod.blockfrostUrl;
   const stakingAddr = DEX_CONSTANTS.preprod.stakingAddr;
   const stakingScriptHash = DEX_CONSTANTS.preprod.stakingScriptHash;
 
@@ -168,8 +136,9 @@ async function main() {
   console.log("   ✔ Script hash is 100% identical to deployed staking validator.\n");
 
   // 2. Initialize Lucid instances
-  const lucidA = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
-  const lucidB = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
+  const { lucid: lucidA, endpoint } = await createScriptLucid("preprod");
+  const { lucid: lucidB } = await createScriptLucid("preprod");
+  console.log(`   • Connected to Preprod via ${endpoint.label}\n`);
 
   if (!fs.existsSync(WALLET_A_FILE)) {
     throw new Error(`Wallet A file not found: ${WALLET_A_FILE}`);
@@ -264,7 +233,7 @@ async function main() {
   const unstakeTxHash1 = await unstakeVault(lucidA, vault1);
   console.log(`   ✔ Unstake transaction submitted: ${unstakeTxHash1}`);
   console.log("   Waiting for script consumption and wallet refund UTxO...");
-  await waitForScriptUtxoConsumed(endpoint, blockfrostKey, scriptUtxo1.txHash, scriptUtxo1.outputIndex);
+  await waitForScriptUtxoConsumed(endpoint, scriptUtxo1.txHash, scriptUtxo1.outputIndex);
   console.log("   ✔ Script UTxO successfully spent & consumed!");
   const refundUtxos1 = await waitForWalletTxOutputs(lucidA, unstakeTxHash1);
 
@@ -342,7 +311,7 @@ async function main() {
   const unstakeTxHash2 = await unstakeVault(lucidA, lockedVault);
   console.log(`   ✔ Unstake transaction submitted: ${unstakeTxHash2}`);
   console.log("   Waiting for script consumption and wallet refund UTxO...");
-  await waitForScriptUtxoConsumed(endpoint, blockfrostKey, lockedScriptUtxo.txHash, lockedScriptUtxo.outputIndex);
+  await waitForScriptUtxoConsumed(endpoint, lockedScriptUtxo.txHash, lockedScriptUtxo.outputIndex);
   console.log("   ✔ Script UTxO successfully spent & consumed!");
   const refundUtxos2 = await waitForWalletTxOutputs(lucidA, unstakeTxHash2);
 
@@ -396,7 +365,7 @@ async function main() {
   const tokenUnstakeTxHash = await unstakeVault(lucidA, tokenVault);
   console.log(`   ✔ Token unstake transaction submitted: ${tokenUnstakeTxHash}`);
   console.log("   Waiting for script consumption and wallet refund UTxO...");
-  await waitForScriptUtxoConsumed(endpoint, blockfrostKey, tokenScriptUtxo.txHash, tokenScriptUtxo.outputIndex);
+  await waitForScriptUtxoConsumed(endpoint, tokenScriptUtxo.txHash, tokenScriptUtxo.outputIndex);
   console.log("   ✔ Token Script UTxO successfully spent & consumed!");
   const refundUtxos3 = await waitForWalletTxOutputs(lucidA, tokenUnstakeTxHash);
 
@@ -463,7 +432,7 @@ async function main() {
   const cleanUnstakeHash = await unstakeVault(lucidA, vault4ForAlice);
   console.log(`   ✔ Alice successfully unstaked her vault: ${cleanUnstakeHash}`);
   console.log("   Waiting for script consumption and wallet refund UTxO...");
-  await waitForScriptUtxoConsumed(endpoint, blockfrostKey, scriptUtxo4.txHash, scriptUtxo4.outputIndex);
+  await waitForScriptUtxoConsumed(endpoint, scriptUtxo4.txHash, scriptUtxo4.outputIndex);
   console.log("   ✔ Script UTxO successfully spent & consumed by legitimate owner!");
   await waitForWalletTxOutputs(lucidA, cleanUnstakeHash);
   console.log("✔ SCENARIO 4 PASSED: On-chain ownership & signer validation completely secure!\n");

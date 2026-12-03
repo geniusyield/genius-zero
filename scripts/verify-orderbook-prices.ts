@@ -1,21 +1,10 @@
-import { Lucid, Blockfrost } from "@lucid-evolution/lucid";
-import { DEX_CONSTANTS, DEFAULT_MAINNET_TRADING_PAIRS, PREPROD_TRADING_PAIRS } from "../src/config/dex";
+import { DEFAULT_MAINNET_TRADING_PAIRS, PREPROD_TRADING_PAIRS } from "../src/config/dex";
 import { fetchAllOrdersForPair } from "../src/services/orderbook";
 import { calculateFillCost } from "../src/services/trade";
-import fs from "fs";
+import { createScriptLucid } from "./provider";
 
 async function verifyNetwork(network: "mainnet" | "preprod") {
-  const env = fs.existsSync(".env") ? fs.readFileSync(".env", "utf-8") : "";
-  const key = network === "mainnet"
-    ? (process.env.VITE_BLOCKFROST_API_KEY_MAINNET ||
-       process.env.BLOCKFROST_API_KEY_MAINNET ||
-       env.match(/VITE_BLOCKFROST_API_KEY_MAINNET=(.*)/)?.[1]?.trim() ||
-       env.match(/BLOCKFROST_API_KEY_MAINNET=(.*)/)?.[1]?.trim())
-    : (process.env.VITE_BLOCKFROST_API_KEY_PREPROD ||
-       process.env.BLOCKFROST_API_KEY_PREPROD ||
-       env.match(/BLOCKFROST_API_KEY_PREPROD=(.*)/)?.[1]?.trim());
-
-  const lucid = await Lucid(new Blockfrost(DEX_CONSTANTS[network].blockfrostUrl, key!), network === "mainnet" ? "Mainnet" : "Preprod");
+  const { lucid } = await createScriptLucid(network);
   const pair = network === "mainnet" ? DEFAULT_MAINNET_TRADING_PAIRS[0] : PREPROD_TRADING_PAIRS[0];
 
   console.log(`\n==================================================`);

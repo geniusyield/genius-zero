@@ -15,10 +15,18 @@ import { Key, Cpu, AlertTriangle } from "lucide-react";
 import { DexOrder } from "./types";
 
 function MainContent() {
-  const { settings, error, clearError, setActivePair } = useApp();
+  const {
+    settings,
+    activeProvider,
+    providerConfigured,
+    error,
+    clearError,
+    setActivePair,
+  } = useApp();
   const [currentTab, setCurrentTab] = useState<AppTab>("trade");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [walletOpen, setWalletOpen] = useState(false);
+  const [sunsetBannerDismissed, setSunsetBannerDismissed] = useState(false);
 
   const [selectedOrder, setSelectedOrder] = useState<DexOrder | null>(null);
   const [selectedPrice, setSelectedPrice] = useState<number | undefined>();
@@ -62,16 +70,16 @@ function MainContent() {
             </button>
           </div>
         )}
-        {/* Banner if Blockfrost API Key is Missing */}
-        {!settings.blockfrostApiKey && (
+        {/* Banner if Cardano Provider is Missing */}
+        {!providerConfigured && (
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 md:p-4 rounded-2xl bg-amber-950/30 border border-amber-500/40 text-amber-200 shadow-lg shadow-amber-950/20">
             <div className="flex items-center gap-2.5 sm:gap-3">
               <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
                 <Key className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <div className="text-xs">
-                <span className="font-bold block text-sm text-white">Blockfrost API Key Required</span>
-                Genius Zero interacts directly with Cardano. Enter your free Blockfrost key to query on-chain data and sign transactions.
+                <span className="font-bold block text-sm text-white">Cardano Provider Required</span>
+                Genius Zero interacts directly with Cardano. Configure a free Demeter API key or a custom Blockfrost-compatible endpoint (such as Dolos) to query on-chain data and sign transactions.
               </div>
             </div>
             <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
@@ -87,7 +95,39 @@ function MainContent() {
                 onClick={() => setSettingsOpen(true)}
                 className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs transition-colors shadow-md shadow-amber-500/20"
               >
-                Configure Key
+                Configure Provider
+              </button>
+            </div>
+          </div>
+        )}
+        {/* Sunset Warning Banner when using Legacy Blockfrost */}
+        {providerConfigured && activeProvider?.isLegacyBlockfrost && !sunsetBannerDismissed && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 md:p-4 rounded-2xl bg-amber-950/25 border border-amber-500/40 text-amber-200 shadow-lg shadow-amber-950/10">
+            <div className="flex items-center gap-2.5 sm:gap-3">
+              <div className="p-2 rounded-xl bg-amber-500/20 text-amber-400 shrink-0">
+                <AlertTriangle className="w-4 h-4 sm:w-5 sm:h-5" />
+              </div>
+              <div className="text-xs">
+                <span className="font-bold block text-sm text-white">
+                  Legacy Blockfrost Endpoint Shutting Down Soon
+                </span>
+                {settings.network === "preprod"
+                  ? "Blockfrost's Preprod testnet shuts down on December 30, 2026. Switch to Demeter (free tier) or a self-hosted Dolos endpoint to avoid interruption."
+                  : "Blockfrost's hosted Mainnet API shuts down on January 31, 2027. Switch to Demeter (free tier) or a self-hosted Dolos endpoint before the cutoff."}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+              <button
+                onClick={() => setSettingsOpen(true)}
+                className="flex-1 sm:flex-initial px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs transition-colors shadow-md shadow-amber-500/20"
+              >
+                Switch to Demeter
+              </button>
+              <button
+                onClick={() => setSunsetBannerDismissed(true)}
+                className="px-3 py-2 rounded-xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/30 text-amber-200 font-semibold text-xs transition-colors"
+              >
+                Dismiss
               </button>
             </div>
           </div>

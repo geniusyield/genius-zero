@@ -26,8 +26,6 @@ import assert from "assert";
 import fs from "fs";
 import path from "path";
 import {
-  Blockfrost,
-  Lucid,
   generatePrivateKey,
   validatorToAddress,
   paymentCredentialOf,
@@ -36,6 +34,8 @@ import {
   type LucidEvolution,
   type UTxO,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
+import { providerFetch } from "../src/services/provider";
 import {
   OPTIONS_SCRIPTS,
   OPTIONS_VALIDATOR_HASH,
@@ -58,27 +58,7 @@ import { createOptionTradingPair } from "../src/services/options";
 import { createOrder } from "../src/contracts/api";
 import { patchProviderEvaluation } from "../src/services/lucid";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-
-loadEnv();
+loadScriptEnv();
 
 const GENS_MAINNET_ASSET: OptionAsset = {
   policyId: "dda5fdb1002f7389b33e036b6afee82a8189becb6cba852e8b79b4fb",
@@ -114,19 +94,15 @@ async function main() {
   console.log("  GENIUS ZERO: Mainnet Option Transaction Building Verification");
   console.log("========================================================================\n");
 
-  const apiKey = process.env.BLOCKFROST_API_KEY_MAINNET;
-  if (!apiKey) {
-    throw new Error("Missing BLOCKFROST_API_KEY_MAINNET in environment!");
-  }
-
-  console.log("1. Connecting to Cardano Mainnet via Blockfrost...");
-  const blockfrost = new Blockfrost("https://cardano-mainnet.blockfrost.io/api/v0", apiKey);
-  (blockfrost as any).evaluateTx = async () => getMockRedeemers();
-  const lucid = await Lucid(blockfrost, "Mainnet");
+  console.log("1. Connecting to Cardano Mainnet...");
+  const { lucid, endpoint } = await createScriptLucid("mainnet", {
+    mockEvaluateTx: async () => getMockRedeemers(),
+  });
+  console.log(`   • Connected via ${endpoint.label}`);
 
   // Check tip
-  const tip = await fetch("https://cardano-mainnet.blockfrost.io/api/v0/blocks/latest", {
-    headers: { project_id: apiKey },
+  const tip = await providerFetch(endpoint, "/blocks/latest", {
+    method: "GET",
   }).then((r) => r.json());
   console.log(`   ✔ Mainnet connected! Latest Block: ${tip.height}, Slot: ${tip.slot}, Epoch: ${tip.epoch}`);
 

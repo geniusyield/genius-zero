@@ -43,8 +43,6 @@ import fs from "fs";
 import path from "path";
 import assert from "assert";
 import {
-  Blockfrost,
-  Lucid,
   type LucidEvolution,
   type UTxO,
   type OutRef,
@@ -53,6 +51,8 @@ import {
   validatorToAddress,
   unixTimeToSlot,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
+import { providerFetch } from "../src/services/provider";
 import {
   OPTIONS_VALIDATOR_HASH,
   OPTIONS_MINT_POLICY_HASH,
@@ -74,27 +74,7 @@ import {
 } from "../src/contracts/options";
 import { patchProviderEvaluation } from "../src/services/lucid";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-
-loadEnv();
+loadScriptEnv();
 
 const WALLET_A_FILE = path.resolve(process.cwd(), "test-wallet-preprod.json");
 const WALLET_B_FILE = path.resolve(process.cwd(), "test-wallet-b-preprod.json");
@@ -221,22 +201,9 @@ async function main() {
 
   await runMathAndCryptoTests();
 
-  const blockfrostKey =
-    process.env.BLOCKFROST_API_KEY_PREPROD ||
-    process.env.VITE_BLOCKFROST_API_KEY_PREPROD ||
-    process.env.BLOCKFROST_API_KEY;
-
-  if (!blockfrostKey) {
-    throw new Error("Missing BLOCKFROST_API_KEY_PREPROD in .env");
-  }
-
-  const endpoint = "https://cardano-preprod.blockfrost.io/api/v0";
-  console.log("Connecting to Preprod via Blockfrost:", endpoint);
-
-  const lucidA = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
-  const lucidB = await Lucid(new Blockfrost(endpoint, blockfrostKey), "Preprod");
-  patchProviderEvaluation(lucidA);
-  patchProviderEvaluation(lucidB);
+  const { lucid: lucidA, endpoint } = await createScriptLucid("preprod");
+  const { lucid: lucidB } = await createScriptLucid("preprod");
+  console.log(`Connecting to Preprod via ${endpoint.label}`);
 
   if (!fs.existsSync(WALLET_A_FILE) || !fs.existsSync(WALLET_B_FILE)) {
     throw new Error("Wallet credential files missing");
@@ -564,8 +531,8 @@ async function main() {
   const targetSlot = unixTimeToSlot("Preprod", expirationMs2) + 2;
   console.log(`2. Waiting for on-chain block slot to pass expiration (${new Date(expirationMs2).toISOString()}, Target Slot: ${targetSlot})...`);
   while (true) {
-    const tip = await fetch("https://cardano-preprod.blockfrost.io/api/v0/blocks/latest", {
-      headers: { project_id: blockfrostKey },
+    const tip = await providerFetch(endpoint, "/blocks/latest", {
+      method: "GET",
     }).then((res) => res.json());
     if (tip && tip.slot && tip.slot >= targetSlot) {
       console.log(`   ✔ Current block slot ${tip.slot} has passed expiration target slot ${targetSlot}!`);

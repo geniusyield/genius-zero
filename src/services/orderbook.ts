@@ -104,10 +104,10 @@ export async function fetchAllActiveParsedOrders(
 
   const newlyParsed: ParsedOnChainOrder[] = [];
 
-  // 5. Parse only the misses
+  // 5. Parse only the misses (bounded concurrency to stay within Demeter 5 req/s free tier)
   await runWithConcurrency(
     misses,
-    8,
+    3,
     async (utxo) => {
       const nftUnit = Object.keys(utxo.assets).find(
         (unit) =>

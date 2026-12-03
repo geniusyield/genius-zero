@@ -18,7 +18,6 @@ import assert from "assert";
 import fs from "fs";
 import path from "path";
 import {
-  Blockfrost,
   Lucid,
   generatePrivateKey,
   applyParamsToScript,
@@ -27,6 +26,7 @@ import {
   type OutRef,
   type UTxO,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid } from "./provider";
 import { DEX_CONSTANTS, DEFAULT_MAINNET_TRADING_PAIRS } from "../src/config/dex";
 import { fetchAllOrdersForPair } from "../src/services/orderbook";
 import { poConstants, fetchRefUTxOs } from "../src/contracts/constants";
@@ -173,20 +173,8 @@ async function main() {
   // 3. Mainnet On-Chain Reference State & Plutus Execution Simulation
   // ---------------------------------------------------------------------------
   console.log("3. Verifying Mainnet On-Chain Reference UTxOs and Plutus Execution...");
-  const blockfrostKey =
-    process.env.VITE_BLOCKFROST_API_KEY_MAINNET ||
-    process.env.BLOCKFROST_API_KEY_MAINNET;
-
-  if (!blockfrostKey) {
-    throw new Error(
-      "Missing BLOCKFROST_API_KEY_MAINNET. Please provide it in .env or as an environment variable."
-    );
-  }
-
-  const lucid = await Lucid(
-    new Blockfrost("https://cardano-mainnet.blockfrost.io/api/v0", blockfrostKey),
-    "Mainnet"
-  );
+  const { lucid, endpoint } = await createScriptLucid("mainnet");
+  console.log(`   • Connected via ${endpoint.label}`);
 
   // Verify fetchPartialOrderConfig resolves the expected config UTxO containing the refNft
   const [pocDatum, pocUTxO] = await fetchPartialOrderConfig(lucid);

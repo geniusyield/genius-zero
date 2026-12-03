@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { LucidEvolution } from "@lucid-evolution/lucid";
 import {
   AppSettings,
   DexOrder,
+  NetworkProviderConfig,
   NetworkType,
   OrderBook,
   TradingPair,
@@ -15,6 +16,15 @@ import {
   DEX_CONSTANTS,
   getTradingPairs,
 } from "../config/dex";
+import {
+  ResolvedProviderEndpoint,
+  defaultNetworkProviderConfig,
+  deriveLegacyProviderConfig,
+  isAuthenticatedDemeterUrl,
+  parseUserInputToProviderConfig,
+  resolveNetworkProviderConfig,
+  resolveProviderEndpoint,
+} from "../services/provider";
 import {
   connectWallet,
   getAvailableWallets,
@@ -62,6 +72,8 @@ interface AppContextType {
   error: string | null;
   clearError: () => void;
   lucid: LucidEvolution | null;
+  activeProvider: ResolvedProviderEndpoint | null;
+  providerConfigured: boolean;
 }
 
 const SETTINGS_STORAGE_KEY = "genius_zero_settings";
@@ -81,6 +93,146 @@ const getEnvKey = (key: string): string => {
     return "";
   }
 };
+
+function readInitialEnvProvider(
+  network: NetworkType
+): NetworkProviderConfig | null {
+  if (network === "mainnet") {
+    const demeterKey =
+      getEnvKey("DEMETER_BLOCKFROST_API_KEY_MAINNET") ||
+      getEnvKey("DEMETER_API_KEY_MAINNET") ||
+      getEnvKey("DEMETER_BLOCKFROST_TOKEN_MAINNET") ||
+      getEnvKey("VITE_DEMETER_BLOCKFROST_API_KEY_MAINNET") ||
+      getEnvKey("VITE_DEMETER_API_KEY_MAINNET") ||
+      getEnvKey("DEMETER_BLOCKFROST_API_KEY") ||
+      getEnvKey("DEMETER_API_KEY");
+    const demeterUrl =
+      getEnvKey("DEMETER_BLOCKFROST_URL_MAINNET") ||
+      getEnvKey("VITE_DEMETER_BLOCKFROST_URL_MAINNET") ||
+      getEnvKey("DEMETER_BLOCKFROST_URL");
+    const customUrl =
+      getEnvKey("BLOCKFROST_URL_MAINNET") ||
+      getEnvKey("VITE_BLOCKFROST_URL_MAINNET") ||
+      getEnvKey("BLOCKFROST_URL");
+    const bfKey =
+      getEnvKey("BLOCKFROST_API_KEY_MAINNET") ||
+      getEnvKey("BLOCKFROST_API_KEY") ||
+      getEnvKey("VITE_BLOCKFROST_API_KEY_MAINNET");
+
+    if (demeterKey || demeterUrl) {
+      return parseUserInputToProviderConfig(
+        "demeter",
+        demeterUrl || DEX_CONSTANTS.mainnet.demeterBlockfrostUrl,
+        demeterKey,
+        "mainnet"
+      );
+    }
+    if (customUrl) {
+      return parseUserInputToProviderConfig("custom", customUrl, bfKey, "mainnet");
+    }
+    if (bfKey) {
+      return deriveLegacyProviderConfig(bfKey, "mainnet");
+    }
+    return null;
+  }
+
+  const demeterKey =
+    getEnvKey("DEMETER_BLOCKFROST_API_KEY_PREPROD") ||
+    getEnvKey("DEMETER_API_KEY_PREPROD") ||
+    getEnvKey("DEMETER_BLOCKFROST_TOKEN_PREPROD") ||
+    getEnvKey("VITE_DEMETER_BLOCKFROST_API_KEY_PREPROD") ||
+    getEnvKey("VITE_DEMETER_API_KEY_PREPROD");
+  const demeterUrl =
+    getEnvKey("DEMETER_BLOCKFROST_URL_PREPROD") ||
+    getEnvKey("VITE_DEMETER_BLOCKFROST_URL_PREPROD");
+  const customUrl =
+    getEnvKey("BLOCKFROST_URL_PREPROD") ||
+    getEnvKey("VITE_BLOCKFROST_URL_PREPROD");
+  const bfKey =
+    getEnvKey("BLOCKFROST_API_KEY_PREPROD") ||
+    getEnvKey("VITE_BLOCKFROST_API_KEY_PREPROD");
+
+  if (demeterKey || demeterUrl) {
+    return parseUserInputToProviderConfig(
+      "demeter",
+      demeterUrl || DEX_CONSTANTS.preprod.demeterBlockfrostUrl,
+      demeterKey,
+      "preprod"
+    );
+  }
+  if (customUrl) {
+    return parseUserInputToProviderConfig("custom", customUrl, bfKey, "preprod");
+  }
+  if (bfKey) {
+    return deriveLegacyProviderConfig(bfKey, "preprod");
+  }
+  return null;
+}
+
+function legacyCompatKey(cfg: NetworkProviderConfig): string {
+  const key = (cfg.apiKey || "").trim();
+  if (key) return key;
+  if (cfg.preset === "custom" || isAuthenticatedDemeterUrl(cfg.url || "")) {
+    return cfg.url.trim();
+  }
+  return "";
+}
+
+function syncSettingsProviderFields(settings: AppSettings): AppSettings {
+  const envMainnet = readInitialEnvProvider("mainnet");
+  const envPreprod = readInitialEnvProvider("preprod");
+
+  let providerMainnet = settings.providerMainnet;
+  if (!providerMainnet) {
+    const legacyMainnet =
+      settings.blockfrostApiKeyMainnet ||
+      (settings.blockfrostApiKey?.startsWith("mainnet")
+        ? settings.blockfrostApiKey
+        : "") ||
+      (settings.network === "mainnet" ? settings.blockfrostApiKey : "");
+    providerMainnet =
+      deriveLegacyProviderConfig(legacyMainnet, "mainnet") ||
+      envMainnet ||
+      defaultNetworkProviderConfig("mainnet");
+  } else if (
+    !resolveNetworkProviderConfig(providerMainnet, "mainnet") &&
+    envMainnet
+  ) {
+    providerMainnet = envMainnet;
+  }
+
+  let providerPreprod = settings.providerPreprod;
+  if (!providerPreprod) {
+    const legacyPreprod =
+      settings.blockfrostApiKeyPreprod ||
+      (settings.blockfrostApiKey?.startsWith("preprod")
+        ? settings.blockfrostApiKey
+        : "") ||
+      (settings.network === "preprod" ? settings.blockfrostApiKey : "");
+    providerPreprod =
+      deriveLegacyProviderConfig(legacyPreprod, "preprod") ||
+      envPreprod ||
+      defaultNetworkProviderConfig("preprod");
+  } else if (
+    !resolveNetworkProviderConfig(providerPreprod, "preprod") &&
+    envPreprod
+  ) {
+    providerPreprod = envPreprod;
+  }
+
+  const mainnetCompat = legacyCompatKey(providerMainnet);
+  const preprodCompat = legacyCompatKey(providerPreprod);
+  const activeNet = settings.network || "mainnet";
+
+  return {
+    ...settings,
+    providerMainnet,
+    providerPreprod,
+    blockfrostApiKeyMainnet: mainnetCompat,
+    blockfrostApiKeyPreprod: preprodCompat,
+    blockfrostApiKey: activeNet === "mainnet" ? mainnetCompat : preprodCompat,
+  };
+}
 
 const initialOrderBook: OrderBook = {
   bids: [],
@@ -108,43 +260,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [settings, setSettings] = useState<AppSettings>(() => {
-    const envPreprod = getEnvKey("BLOCKFROST_API_KEY_PREPROD") || getEnvKey("VITE_BLOCKFROST_API_KEY_PREPROD");
-    const envMainnet = getEnvKey("BLOCKFROST_API_KEY_MAINNET") || getEnvKey("BLOCKFROST_API_KEY") || getEnvKey("VITE_BLOCKFROST_API_KEY_MAINNET");
-
     try {
       const saved = localStorage.getItem(SETTINGS_STORAGE_KEY);
       if (saved) {
         const parsed = JSON.parse(saved);
-        const merged: AppSettings = { ...defaultSettings, ...parsed };
-        // Normalize keys if one was previously stored in blockfrostApiKey
-        if (!merged.blockfrostApiKeyMainnet && merged.blockfrostApiKey?.startsWith("mainnet")) {
-          merged.blockfrostApiKeyMainnet = merged.blockfrostApiKey;
-        }
-        if (!merged.blockfrostApiKeyPreprod && merged.blockfrostApiKey?.startsWith("preprod")) {
-          merged.blockfrostApiKeyPreprod = merged.blockfrostApiKey;
-        }
-        if (!merged.blockfrostApiKeyPreprod && envPreprod) {
-          merged.blockfrostApiKeyPreprod = envPreprod;
-        }
-        if (!merged.blockfrostApiKeyMainnet && envMainnet) {
-          merged.blockfrostApiKeyMainnet = envMainnet;
-        }
-        // Ensure active key matches the current network
-        merged.blockfrostApiKey =
-          merged.network === "mainnet"
-            ? (merged.blockfrostApiKeyMainnet || "")
-            : (merged.blockfrostApiKeyPreprod || "");
-        return merged;
+        return syncSettingsProviderFields({ ...defaultSettings, ...parsed });
       }
     } catch {
       // ignore
     }
-    return {
-      ...defaultSettings,
-      blockfrostApiKeyMainnet: envMainnet,
-      blockfrostApiKeyPreprod: envPreprod,
-      blockfrostApiKey: defaultSettings.network === "mainnet" ? envMainnet : envPreprod,
-    };
+    return syncSettingsProviderFields({ ...defaultSettings });
   });
 
   const [wallet, setWallet] = useState<WalletState>(initialWalletState);
@@ -168,18 +293,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const [lucid, setLucid] = useState<LucidEvolution | null>(null);
 
+  const activeProvider = useMemo(
+    () => resolveProviderEndpoint(settings),
+    [settings]
+  );
+  const providerConfigured = activeProvider !== null;
+
   // Save settings on update
   const updateSettings = (newSettings: Partial<AppSettings>) => {
     setSettings((prev) => {
-      let updated: AppSettings = { ...prev, ...newSettings };
+      const updated: AppSettings = { ...prev, ...newSettings };
 
-      // Handle explicit mainnet key updates
-      if (newSettings.blockfrostApiKeyMainnet !== undefined) {
-        updated.blockfrostApiKeyMainnet = newSettings.blockfrostApiKeyMainnet.trim();
+      if (newSettings.providerMainnet !== undefined) {
+        updated.providerMainnet = parseUserInputToProviderConfig(
+          newSettings.providerMainnet.preset,
+          newSettings.providerMainnet.url,
+          newSettings.providerMainnet.apiKey,
+          "mainnet"
+        );
       }
-      // Handle explicit preprod key updates
-      if (newSettings.blockfrostApiKeyPreprod !== undefined) {
-        updated.blockfrostApiKeyPreprod = newSettings.blockfrostApiKeyPreprod.trim();
+      if (newSettings.providerPreprod !== undefined) {
+        updated.providerPreprod = parseUserInputToProviderConfig(
+          newSettings.providerPreprod.preset,
+          newSettings.providerPreprod.url,
+          newSettings.providerPreprod.apiKey,
+          "preprod"
+        );
+      }
+
+      // Handle explicit legacy key updates when providerMainnet/Preprod were not passed directly
+      if (
+        newSettings.blockfrostApiKeyMainnet !== undefined &&
+        newSettings.providerMainnet === undefined
+      ) {
+        const trimmed = newSettings.blockfrostApiKeyMainnet.trim();
+        updated.blockfrostApiKeyMainnet = trimmed;
+        updated.providerMainnet =
+          deriveLegacyProviderConfig(trimmed, "mainnet") ||
+          defaultNetworkProviderConfig("mainnet");
+      }
+      if (
+        newSettings.blockfrostApiKeyPreprod !== undefined &&
+        newSettings.providerPreprod === undefined
+      ) {
+        const trimmed = newSettings.blockfrostApiKeyPreprod.trim();
+        updated.blockfrostApiKeyPreprod = trimmed;
+        updated.providerPreprod =
+          deriveLegacyProviderConfig(trimmed, "preprod") ||
+          defaultNetworkProviderConfig("preprod");
       }
 
       // Backwards compatibility: if legacy blockfrostApiKey was passed directly
@@ -187,34 +348,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         const key = newSettings.blockfrostApiKey.trim();
         if (key.startsWith("mainnet")) {
           updated.blockfrostApiKeyMainnet = key;
+          if (newSettings.providerMainnet === undefined) {
+            updated.providerMainnet =
+              deriveLegacyProviderConfig(key, "mainnet") ||
+              defaultNetworkProviderConfig("mainnet");
+          }
         } else if (key.startsWith("preprod")) {
           updated.blockfrostApiKeyPreprod = key;
+          if (newSettings.providerPreprod === undefined) {
+            updated.providerPreprod =
+              deriveLegacyProviderConfig(key, "preprod") ||
+              defaultNetworkProviderConfig("preprod");
+          }
         }
       }
 
-      const envPreprod = getEnvKey("BLOCKFROST_API_KEY_PREPROD") || getEnvKey("VITE_BLOCKFROST_API_KEY_PREPROD");
-      const envMainnet = getEnvKey("BLOCKFROST_API_KEY_MAINNET") || getEnvKey("BLOCKFROST_API_KEY") || getEnvKey("VITE_BLOCKFROST_API_KEY_MAINNET");
-
-      if (!updated.blockfrostApiKeyPreprod && envPreprod) {
-        updated.blockfrostApiKeyPreprod = envPreprod;
-      }
-      if (!updated.blockfrostApiKeyMainnet && envMainnet) {
-        updated.blockfrostApiKeyMainnet = envMainnet;
-      }
-
-      // Ensure active blockfrostApiKey matches active network
-      const activeNetwork = updated.network || "mainnet";
-      updated.blockfrostApiKey =
-        activeNetwork === "mainnet"
-          ? (updated.blockfrostApiKeyMainnet || "")
-          : (updated.blockfrostApiKeyPreprod || "");
+      const synced = syncSettingsProviderFields(updated);
 
       try {
-        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(updated));
+        localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(synced));
       } catch {
         // ignore
       }
-      return updated;
+      return synced;
     });
   };
 
@@ -235,15 +391,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     };
   }, []);
 
-  // Initialize or reconfigure Lucid when apiKey or network changes
+  // Initialize or reconfigure Lucid when active provider or network changes
   useEffect(() => {
-    if (!settings.blockfrostApiKey) {
+    if (!activeProvider) {
       setLucid(null);
       return;
     }
 
     let isMounted = true;
-    getLucid(settings.blockfrostApiKey, settings.network)
+    getLucid(activeProvider, settings.network)
       .then((instance) => {
         if (isMounted) {
           setLucid(instance);
@@ -253,7 +409,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
       .catch((err) => {
         if (isMounted) {
           setError(
-            `Failed to initialize Blockfrost connection: ${err?.message || "Invalid API key or network mismatch"}`
+            `Failed to initialize ${activeProvider.label} connection: ${err?.message || "Invalid credentials or network mismatch"}`
           );
         }
       });
@@ -261,14 +417,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => {
       isMounted = false;
     };
-  }, [settings.blockfrostApiKey, settings.network]);
+  }, [
+    activeProvider?.baseUrl,
+    activeProvider?.apiKey,
+    activeProvider?.authHeader,
+    settings.network,
+  ]);
 
   // Connect wallet
   const connectWalletById = async (walletId: string, isAutoConnect = false): Promise<boolean> => {
     if (!lucid) {
       if (!isAutoConnect) {
         const netName = settings.network === "preprod" ? "Preprod Testnet" : "Mainnet";
-        setError(`Please configure your ${netName} Blockfrost API key in Settings first.`);
+        setError(`Please configure your ${netName} Cardano provider (Demeter or Blockfrost-compatible endpoint) in Settings first.`);
       }
       return false;
     }
@@ -608,7 +769,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
   // Place Limit Order
   const placeOrder = async (params: Omit<PlaceOrderParams, "pair">): Promise<string> => {
     if (!lucid || !wallet.connected) {
-      throw new Error("Wallet not connected or Blockfrost key missing.");
+      throw new Error("Wallet not connected or Cardano provider missing.");
     }
 
     setActionPending(true);
@@ -879,6 +1040,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({
         error,
         clearError,
         lucid,
+        activeProvider,
+        providerConfigured,
       }}
     >
       {children}

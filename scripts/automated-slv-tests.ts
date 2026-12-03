@@ -1,7 +1,5 @@
 import fs from "fs";
 import {
-  Lucid,
-  Blockfrost,
   UTxO,
   type LucidEvolution,
 } from "@lucid-evolution/lucid";
@@ -11,7 +9,7 @@ import {
   fillLiquidityVault,
   SignedOracleCertificate,
 } from "../src/contracts/slv";
-import { patchProviderEvaluation } from "../src/services/lucid";
+import { createScriptLucid } from "./provider";
 import { LiquidityVault } from "../src/types";
 
 const SOVEREIGN_ORACLE_KEY = "24207cde7ca2dc27431ff87b5324ab5b0d8c113f608f5143ff50a6bae60373c0";
@@ -173,23 +171,7 @@ async function main() {
   console.log("   Genius Zero — Automated Smart Liquidity Vault (SLV) Transaction Tester");
   console.log("================================================================================");
 
-  let bfKey =
-    process.env.VITE_BLOCKFROST_API_KEY_MAINNET ||
-    process.env.BLOCKFROST_API_KEY_MAINNET;
-  if (!bfKey && fs.existsSync(".env")) {
-    const env = fs.readFileSync(".env", "utf-8");
-    bfKey =
-      env.match(/VITE_BLOCKFROST_API_KEY_MAINNET=(.*)/)?.[1]?.trim() ||
-      env.match(/BLOCKFROST_API_KEY_MAINNET=(.*)/)?.[1]?.trim();
-  }
-  if (!bfKey) {
-    throw new Error("Missing BLOCKFROST_API_KEY_MAINNET in environment or .env");
-  }
-  const lucid = await Lucid(
-    new Blockfrost(DEX_CONSTANTS.mainnet.blockfrostUrl, bfKey),
-    "Mainnet"
-  );
-  patchProviderEvaluation(lucid);
+  const { lucid } = await createScriptLucid("mainnet");
 
   const realAddress = "addr1v8gg5hurpxmde5wez2chxzdu73fnt5guql4wrv4g2zwylggmjqgw9";
   const realUtxos = await lucid.utxosAt(realAddress);

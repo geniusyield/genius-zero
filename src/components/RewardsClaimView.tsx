@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Gift,
   AlertTriangle,
@@ -35,7 +35,14 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
   onOpenWallet,
   onOpenSettings,
 }) => {
-  const { wallet, settings, lucid, cancelRefreshOrderBook } = useApp();
+  const {
+    wallet,
+    settings,
+    lucid,
+    activeProvider,
+    providerConfigured,
+    cancelRefreshOrderBook,
+  } = useApp();
   const [pools, setPools] = useState<RewardPool[]>([]);
   const [loading, setLoading] = useState(false);
   const [preparing, setPreparing] = useState(false);
@@ -45,6 +52,8 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
   const [claimTxHash, setClaimTxHash] = useState<string | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [expandedPool, setExpandedPool] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const activeAbortRef = useRef<{ aborted: boolean } | null>(null);
 
   const constants = DEX_CONSTANTS[settings.network];
 
@@ -77,6 +86,13 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
 
   const loadPools = async () => {
     if (!lucid) return;
+    if (activeAbortRef.current) {
+      activeAbortRef.current.aborted = true;
+    }
+    const abortToken = { aborted: false };
+    activeAbortRef.current = abortToken;
+    const seq = ++loadSeqRef.current;
+
     cancelRefreshOrderBook();
     setLoading(true);
     try {
@@ -84,13 +100,20 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
         lucid,
         settings.network,
         userStakeKeyHash || wallet.rewardAddress || wallet.address || undefined,
-        settings.blockfrostApiKey || undefined
+        activeProvider,
+        abortToken
       );
-      setPools(res);
+      if (seq === loadSeqRef.current && !abortToken.aborted) {
+        setPools(res);
+      }
     } catch (err) {
-      console.error("Failed to load reward pools:", err);
+      if (seq === loadSeqRef.current && !abortToken.aborted) {
+        console.error("Failed to load reward pools:", err);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current && !abortToken.aborted) {
+        setLoading(false);
+      }
     }
   };
 
@@ -98,7 +121,20 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
     if (lucid) {
       loadPools();
     }
-  }, [lucid, userStakeKeyHash, wallet.address, wallet.rewardAddress, settings.blockfrostApiKey]);
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.aborted = true;
+      }
+    };
+  }, [
+    lucid,
+    userStakeKeyHash,
+    wallet.address,
+    wallet.rewardAddress,
+    activeProvider?.baseUrl,
+    activeProvider?.apiKey,
+    activeProvider?.authHeader,
+  ]);
 
   const totalUserLovelace = pools.reduce((acc, p) => acc + p.userClaimableLovelace, 0n);
   const totalUserGens = pools.reduce((acc, p) => acc + p.userClaimableGens, 0n);
@@ -143,10 +179,13 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
     return Array.from(map.values()).sort((a, b) => (b.amount > a.amount ? 1 : -1));
   }, [pools]);
 
+  const hasIncompleteChain = pools.some((p) => p.chainComplete === false);
+  const incompleteError = pools.find((p) => p.chainError)?.chainError;
+
   const hasAnyClaimedRewards =
     totalClaimedLovelace > 0n || totalClaimedGens > 0n || totalClaimedGensX > 0n || allClaimedPartnerTokens.length > 0;
   const isAnyPoolClaimed = pools.some((p) => p.userClaimed);
-  const isAllClaimed = (isAnyPoolClaimed || hasAnyClaimedRewards) && !hasAnyUserRewards;
+  const isAllClaimed = (isAnyPoolClaimed || hasAnyClaimedRewards) && !hasAnyUserRewards && !hasIncompleteChain;
 
   // Timer effect when preparing
   useEffect(() => {
@@ -250,7 +289,7 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
         network: settings.network,
         walletApi,
         txCbor: preparedTx.cbor,
-        blockfrostApiKey: settings.blockfrostApiKey || undefined,
+        providerEndpoint: activeProvider,
       });
 
       setClaimTxHash(res.txHash);
@@ -376,14 +415,14 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
             </button>
           </div>
 
-          {!settings.blockfrostApiKey ? (
+          {!providerConfigured ? (
             <div className="text-center py-12 space-y-3">
-              <p className="text-xs text-slate-400">Please configure your Blockfrost API key to query on-chain rewards</p>
+              <p className="text-xs text-slate-400">Please configure a Cardano provider (Demeter or Blockfrost-compatible endpoint) to query on-chain rewards</p>
               <button
                 onClick={onOpenSettings}
                 className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/20"
               >
-                Configure Key
+                Configure Provider
               </button>
             </div>
           ) : pools.length === 0 ? (
@@ -693,9 +732,26 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
                       </div>
                     )}
 
-                    {wallet.connected && !hasAnyUserRewards && !loading && (
+                    {wallet.connected && loading && (
+                      <div className="text-center py-2 text-[11px] text-slate-400 italic flex items-center justify-center gap-1.5">
+                        <Loader2 className="w-3 h-3 animate-spin text-emerald-400" />
+                        <span>Scanning on-chain rewards...</span>
+                      </div>
+                    )}
+
+                    {wallet.connected && !hasAnyUserRewards && !loading && !hasIncompleteChain && (
                       <div className="text-center py-2 text-[11px] text-slate-500 italic">
                         No unclaimed rewards allocated for this stake key in the current distribution.
+                      </div>
+                    )}
+
+                    {!loading && hasIncompleteChain && (
+                      <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-200 text-[11px] leading-relaxed flex items-start gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          {incompleteError ||
+                            "Recent on-chain reward history could not finish syncing (provider rate limit). Click Refresh to retry."}
+                        </span>
                       </div>
                     )}
                   </>
@@ -796,7 +852,7 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
               <button
                 type="button"
                 onClick={handlePrepareClaim}
-                disabled={preparing || !hasAnyUserRewards}
+                disabled={preparing || (!hasAnyUserRewards && !hasIncompleteChain)}
                 className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 font-bold text-xs transition-all shadow-md shadow-emerald-500/20 flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 {preparing ? (
@@ -812,7 +868,9 @@ export const RewardsClaimView: React.FC<RewardsClaimViewProps> = ({
                     <span>
                       {hasAnyUserRewards
                         ? `Claim Accrued Rewards (${formatAmount(totalUserGens)} GENS)`
-                        : "No Accrued Rewards"}
+                        : hasIncompleteChain
+                          ? "Verify & Claim Rewards"
+                          : "No Accrued Rewards"}
                     </span>
                   </>
                 )}

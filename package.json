@@ -7,14 +7,16 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "update:rewards-snapshots": "tsx scripts/update-rewards-snapshots.ts",
     "test:contracts": "tsx scripts/test-contracts-config.ts",
+    "test:provider": "tsx scripts/test-provider.ts",
     "test:dex:preprod": "node scripts/patch-lucid.js && vite-node scripts/test-dex-preprod.ts",
     "test:staking:preprod": "node scripts/patch-lucid.js && vite-node scripts/test-staking-preprod.ts",
     "test:options:ui": "tsx scripts/test-options-ui.ts",
     "test:options:preprod": "node scripts/patch-lucid.js && vite-node scripts/test-options-preprod.ts",
     "test:options:mainnet": "node scripts/patch-lucid.js && vite-node scripts/test-options-mainnet.ts",
     "test:options:marketplace": "node scripts/patch-lucid.js && vite-node scripts/test-options-marketplace-preprod.ts",
-    "test": "npm run test:contracts"
+    "test": "npm run test:provider && npm run test:options:ui && npm run test:contracts"
   },
   "dependencies": {
     "@lucid-evolution/lucid": "^0.3.19",

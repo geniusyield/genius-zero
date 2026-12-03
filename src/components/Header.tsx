@@ -43,6 +43,7 @@ export const Header: React.FC<HeaderProps> = ({
     loadingOrderBook,
     refreshOrderBook,
     minswapPrice,
+    providerConfigured,
   } = useApp();
 
   const [pairDropdownOpen, setPairDropdownOpen] = React.useState(false);
@@ -286,9 +287,9 @@ export const Header: React.FC<HeaderProps> = ({
           {/* Settings Button */}
           <button
             onClick={onOpenSettings}
-            title="Configure Blockfrost API Key & Network"
+            title="Configure Cardano Provider & Network"
             className={`p-1.5 sm:p-2 rounded-lg border transition-colors shrink-0 ${
-              !settings.blockfrostApiKey
+              !providerConfigured
                 ? "bg-amber-500/20 border-amber-500 text-amber-300 animate-pulse"
                 : "bg-[#182234] border-[#1f2d44] text-slate-300 hover:text-white hover:border-slate-600"
             }`}

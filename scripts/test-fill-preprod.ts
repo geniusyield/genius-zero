@@ -1,6 +1,4 @@
 import {
-  Lucid,
-  Blockfrost,
   fromText,
   paymentCredentialOf,
   scriptFromNative,
@@ -9,6 +7,7 @@ import {
   UTxO,
   OutRef,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid } from "./provider";
 import fs from "fs";
 import {
   createOrder,
@@ -42,14 +41,7 @@ async function run() {
   console.log("   Genius Zero — Preprod Order Fill Test Suite          ");
   console.log("========================================================");
 
-  const envContent = fs.readFileSync(".env", "utf8");
-  const match = envContent.match(/BLOCKFROST_API_KEY_PREPROD=([^\s]+)/);
-  const key = match ? match[1] : "";
-
-  const lucid = await Lucid(
-    new Blockfrost("https://cardano-preprod.blockfrost.io/api/v0", key),
-    "Preprod"
-  );
+  const { lucid } = await createScriptLucid("preprod");
   const walletJson = JSON.parse(fs.readFileSync("test-wallet-preprod.json", "utf8"));
   lucid.selectWallet.fromSeed(walletJson.seedPhrase);
 

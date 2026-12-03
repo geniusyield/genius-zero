@@ -47,6 +47,7 @@ export interface DexNetworkConstants {
   };
   slvFillStakeAddr?: string;
   blockfrostUrl: string;
+  demeterBlockfrostUrl: string;
   claimServiceUrl: string;
 }
 
@@ -98,6 +99,7 @@ export const DEX_CONSTANTS: Record<NetworkType, DexNetworkConstants> = {
     },
     slvFillStakeAddr: "stake17xr7ev3a8s8j9txyxywkwzqvmn05rtnhzjdq5mg2z33e0tss8g9j6",
     blockfrostUrl: "https://cardano-mainnet.blockfrost.io/api/v0",
+    demeterBlockfrostUrl: "https://cardano-mainnet.blockfrost-m1.dmtr.host",
     claimServiceUrl: "https://2.28.204.8.sslip.io",
   },
   preprod: {
@@ -147,6 +149,7 @@ export const DEX_CONSTANTS: Record<NetworkType, DexNetworkConstants> = {
     },
     slvFillStakeAddr: "stake_test17prz90m6e90sayan9kungpqms29wtch628xx8cqhynv5jcqf7l554",
     blockfrostUrl: "https://cardano-preprod.blockfrost.io/api/v0",
+    demeterBlockfrostUrl: "https://cardano-preprod.blockfrost-m1.dmtr.host",
     claimServiceUrl: "https://2.28.204.8.sslip.io",
   },
 };

@@ -196,10 +196,124 @@ const KNOWN_SYMBOL_DECIMALS = {
 
 const dynamicDecimalsCache = new Map();
 
-function getBlockfrostKey() {
-  if (process.env.BLOCKFROST_API_KEY_MAINNET) return process.env.BLOCKFROST_API_KEY_MAINNET;
-  if (process.env.BLOCKFROST_KEY) return process.env.BLOCKFROST_KEY;
-  if (process.env.BLOCKFROST_TOKEN) return process.env.BLOCKFROST_TOKEN;
+const DEFAULT_BLOCKFROST_URL = "https://cardano-mainnet.blockfrost.io/api/v0";
+const DEFAULT_DEMETER_BLOCKFROST_URL = "https://cardano-mainnet.blockfrost-m1.dmtr.host";
+const RETRYABLE_HTTP_STATUSES = new Set([408, 429, 500, 502, 503, 504, 520, 522, 524]);
+
+function normalizeBaseUrl(rawUrl) {
+  return String(rawUrl || "").trim().replace(/\/+$/, "");
+}
+
+function getHostnameLower(rawUrl) {
+  const trimmed = normalizeBaseUrl(rawUrl);
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+function isDemeterHost(rawUrl) {
+  const host = getHostnameLower(rawUrl);
+  return host === "dmtr.host" || host.endsWith(".dmtr.host");
+}
+
+function isAuthenticatedDemeterHost(rawUrl) {
+  const host = getHostnameLower(rawUrl);
+  return /^[^.]+\.cardano-(mainnet|preprod|preview)\.blockfrost-[^.]+\.dmtr\.host$/i.test(host);
+}
+
+function maskUrlForLogs(rawUrl) {
+  const normalized = normalizeBaseUrl(rawUrl);
+  if (!normalized) return "";
+  try {
+    const parsed = new URL(normalized);
+    if (parsed.username || parsed.password) {
+      parsed.username = parsed.username ? "redacted" : "";
+      parsed.password = "";
+    }
+    if (isAuthenticatedDemeterHost(parsed.toString())) {
+      const idx = parsed.hostname.indexOf(".");
+      if (idx > 0) {
+        parsed.hostname = `redacted${parsed.hostname.slice(idx)}`;
+      }
+    }
+    return normalizeBaseUrl(parsed.toString());
+  } catch {
+    return normalized;
+  }
+}
+
+function getBlockfrostEndpoint() {
+  const useDemeterEnv = /^(1|true|yes)$/i.test(process.env.USE_DEMETER || "");
+  const dmEnvKey = String(
+    process.env.DEMETER_BLOCKFROST_KEY ||
+      process.env.DEMETER_BLOCKFROST_TOKEN ||
+      process.env.DEMETER_API_KEY ||
+      ""
+  ).trim();
+  const dmEnvUrl = normalizeBaseUrl(process.env.DEMETER_BLOCKFROST_URL || "");
+  const bfEnvUrl = normalizeBaseUrl(process.env.BLOCKFROST_URL || "");
+  const bfEnvKey = String(
+    process.env.BLOCKFROST_API_KEY_MAINNET ||
+      process.env.BLOCKFROST_KEY ||
+      process.env.BLOCKFROST_TOKEN ||
+      ""
+  ).trim();
+
+  if (useDemeterEnv && (dmEnvKey || dmEnvUrl)) {
+    return {
+      baseUrl: dmEnvUrl || DEFAULT_DEMETER_BLOCKFROST_URL,
+      apiKey: dmEnvKey,
+      authHeader: "dmtr-api-key",
+      label: "Demeter",
+    };
+  }
+  if (bfEnvUrl) {
+    const dm = isDemeterHost(bfEnvUrl);
+    return {
+      baseUrl: bfEnvUrl,
+      apiKey: bfEnvKey,
+      authHeader: dm ? "dmtr-api-key" : "project_id",
+      label: dm ? "Demeter" : "Custom Blockfrost",
+    };
+  }
+  if ((dmEnvKey || dmEnvUrl) && !bfEnvKey) {
+    return {
+      baseUrl: dmEnvUrl || DEFAULT_DEMETER_BLOCKFROST_URL,
+      apiKey: dmEnvKey,
+      authHeader: "dmtr-api-key",
+      label: "Demeter",
+    };
+  }
+  if (bfEnvKey) {
+    if (/^https?:\/\//i.test(bfEnvKey)) {
+      const url = normalizeBaseUrl(bfEnvKey);
+      const dm = isDemeterHost(url);
+      return {
+        baseUrl: url,
+        apiKey: "",
+        authHeader: dm ? "dmtr-api-key" : "project_id",
+        label: dm ? "Demeter" : "Custom Blockfrost",
+      };
+    }
+    if (bfEnvKey.startsWith("dmtr_")) {
+      return {
+        baseUrl: DEFAULT_DEMETER_BLOCKFROST_URL,
+        apiKey: bfEnvKey,
+        authHeader: "dmtr-api-key",
+        label: "Demeter",
+      };
+    }
+    return {
+      baseUrl: DEFAULT_BLOCKFROST_URL,
+      apiKey: bfEnvKey,
+      authHeader: "project_id",
+      label: "Blockfrost",
+    };
+  }
+
   const candidatePaths = [
     "/opt/genius-claim/config/config.json",
     path.resolve(process.cwd(), "config.json"),
@@ -209,15 +323,112 @@ function getBlockfrostKey() {
     if (fs.existsSync(cfgPath)) {
       try {
         const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf-8"));
-        if (cfg.blockfrostToken) return cfg.blockfrostToken;
-        if (cfg.blockfrostApiKey) return cfg.blockfrostApiKey;
-        if (cfg.blockfrostKey) return cfg.blockfrostKey;
+        const useDemeter = cfg.useDemeter === true || useDemeterEnv;
+        const cfgDmKey = String(cfg.demeterBlockfrostKey || cfg.demeterBlockfrostToken || "").trim();
+        const cfgDmUrl = normalizeBaseUrl(cfg.demeterBlockfrostUrl || "");
+        const cfgBfUrl = normalizeBaseUrl(cfg.blockfrostUrl || "");
+        const cfgBfKey = String(cfg.blockfrostToken || cfg.blockfrostApiKey || cfg.blockfrostKey || "").trim();
+
+        if (useDemeter && (cfgDmKey || cfgDmUrl)) {
+          return {
+            baseUrl: cfgDmUrl || DEFAULT_DEMETER_BLOCKFROST_URL,
+            apiKey: cfgDmKey,
+            authHeader: "dmtr-api-key",
+            label: "Demeter",
+          };
+        }
+        if (cfgBfUrl) {
+          const dm = isDemeterHost(cfgBfUrl);
+          return {
+            baseUrl: cfgBfUrl,
+            apiKey: cfgBfKey,
+            authHeader: dm ? "dmtr-api-key" : "project_id",
+            label: dm ? "Demeter" : "Custom Blockfrost",
+          };
+        }
+        if (cfgBfKey) {
+          if (/^https?:\/\//i.test(cfgBfKey)) {
+            const dm = isDemeterHost(cfgBfKey);
+            return {
+              baseUrl: cfgBfKey,
+              apiKey: "",
+              authHeader: dm ? "dmtr-api-key" : "project_id",
+              label: dm ? "Demeter" : "Custom Blockfrost",
+            };
+          }
+          if (cfgBfKey.startsWith("dmtr_")) {
+            return {
+              baseUrl: DEFAULT_DEMETER_BLOCKFROST_URL,
+              apiKey: cfgBfKey,
+              authHeader: "dmtr-api-key",
+              label: "Demeter",
+            };
+          }
+          return {
+            baseUrl: DEFAULT_BLOCKFROST_URL,
+            apiKey: cfgBfKey,
+            authHeader: "project_id",
+            label: "Blockfrost",
+          };
+        }
+        if (cfgDmKey || cfgDmUrl) {
+          return {
+            baseUrl: cfgDmUrl || DEFAULT_DEMETER_BLOCKFROST_URL,
+            apiKey: cfgDmKey,
+            authHeader: "dmtr-api-key",
+            label: "Demeter",
+          };
+        }
       } catch {}
     }
   }
-  return "";
+  return null;
 }
-const BLOCKFROST_MAINNET_KEY = getBlockfrostKey();
+
+const BLOCKFROST_ENDPOINT = getBlockfrostEndpoint();
+
+async function fetchBlockfrostWithRetry(relPath, timeoutMs = 5000) {
+  if (!BLOCKFROST_ENDPOINT) return null;
+  const cleanPath = String(relPath || "").replace(/^\/+/, "");
+  const url = `${BLOCKFROST_ENDPOINT.baseUrl}/${cleanPath}`;
+  const headers = { "User-Agent": "genius-zero-oracle/0.1" };
+  if (BLOCKFROST_ENDPOINT.apiKey) {
+    headers[BLOCKFROST_ENDPOINT.authHeader] = BLOCKFROST_ENDPOINT.apiKey;
+  }
+
+  const delays = [300, 800];
+  for (let attempt = 0; attempt <= delays.length; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        headers,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (RETRYABLE_HTTP_STATUSES.has(res.status) && attempt < delays.length) {
+        const ra = Number(res.headers.get("retry-after"));
+        const retryAfterMs = Number.isFinite(ra) && ra > 0 ? Math.min(5000, ra * 1000) : 0;
+        const waitMs = Math.max(delays[attempt], retryAfterMs);
+        try {
+          await res.body?.cancel();
+        } catch {}
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      return res;
+    } catch {
+      clearTimeout(timeout);
+      if (attempt < delays.length) {
+        await new Promise((r) => setTimeout(r, delays[attempt]));
+        continue;
+      }
+      return null;
+    }
+  }
+  return null;
+}
 
 function resolveDecimalsSync(unit, symbol, explicitDecimals) {
   if (typeof explicitDecimals === "number" && Number.isInteger(explicitDecimals) && explicitDecimals >= 0) {
@@ -247,18 +458,12 @@ async function resolveDecimalsAsync(unit, symbol, explicitDecimals) {
     candidateUnits.push(`${u.slice(0, 56)}0014df10${u.slice(56)}`);
   }
 
-  // Try Blockfrost asset metadata first
-  if (BLOCKFROST_MAINNET_KEY) {
+  // Try Blockfrost-compatible asset metadata first
+  if (BLOCKFROST_ENDPOINT) {
     for (const cand of candidateUnits) {
       try {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 4000);
-        const res = await fetch(`https://cardano-mainnet.blockfrost.io/api/v0/assets/${cand}`, {
-          headers: { project_id: BLOCKFROST_MAINNET_KEY },
-          signal: controller.signal,
-        });
-        clearTimeout(timeout);
-        if (res.ok) {
+        const res = await fetchBlockfrostWithRetry(`assets/${cand}`, 4000);
+        if (res && res.ok) {
           const data = await res.json();
           const onchainDec = Number(data?.onchain_metadata?.decimals);
           const offchainDec = Number(data?.metadata?.decimals);
@@ -521,7 +726,7 @@ async function fetchOnChainDexPoolPrice({
   if (unit === "lovelace" || !unit) {
     return { provider: providerName, providerGroup: "blockfrost-onchain", venue: "canonical-ada", price: 1.0, timestamp: Date.now() };
   }
-  if (!BLOCKFROST_MAINNET_KEY || typeof decimals !== "number") return null;
+  if (!BLOCKFROST_ENDPOINT || typeof decimals !== "number") return null;
 
   const candidateUnits = [unit];
   if (unit.length > 56 && !unit.slice(56).startsWith("0014df10")) {
@@ -529,20 +734,15 @@ async function fetchOnChainDexPoolPrice({
   }
 
   try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 6000);
     const decimalScale = Math.pow(10, decimals - 6);
 
     for (const u of candidateUnits) {
       try {
-        const res = await fetch(
-          `https://cardano-mainnet.blockfrost.io/api/v0/addresses/${poolAddr}/utxos/${u}?order=desc&count=25`,
-          {
-            headers: { project_id: BLOCKFROST_MAINNET_KEY },
-            signal: controller.signal,
-          }
+        const res = await fetchBlockfrostWithRetry(
+          `addresses/${poolAddr}/utxos/${u}?order=desc&count=25`,
+          6000
         );
-        if (res.ok) {
+        if (res && res.ok) {
           const utxos = await res.json();
           let bestLovelace = 0n;
           let bestToken = 0n;
@@ -569,7 +769,6 @@ async function fetchOnChainDexPoolPrice({
             const atomicRatio = Number(bestLovelace) / Number(bestToken);
             const displayPrice = atomicRatio * decimalScale;
             if (Number.isFinite(displayPrice) && displayPrice > 0) {
-              clearTimeout(timeout);
               return {
                 provider: providerName,
                 providerGroup: "blockfrost-onchain",
@@ -583,7 +782,6 @@ async function fetchOnChainDexPoolPrice({
         }
       } catch {}
     }
-    clearTimeout(timeout);
     return null;
   } catch {
     return null;
@@ -1218,5 +1416,8 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, "127.0.0.1", () => {
-  console.log(`[OracleServer] Running on http://127.0.0.1:${PORT}`);
+  const providerSummary = BLOCKFROST_ENDPOINT
+    ? `${BLOCKFROST_ENDPOINT.label} (${maskUrlForLogs(BLOCKFROST_ENDPOINT.baseUrl)})`
+    : "none configured";
+  console.log(`[OracleServer] Running on http://127.0.0.1:${PORT} | On-chain provider: ${providerSummary}`);
 });

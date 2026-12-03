@@ -18,13 +18,12 @@ import fs from "fs";
 import path from "path";
 import assert from "assert";
 import {
-  Blockfrost,
-  Lucid,
   type LucidEvolution,
   type UTxO,
   type OutRef,
   paymentCredentialOf,
 } from "@lucid-evolution/lucid";
+import { createScriptLucid, loadScriptEnv } from "./provider";
 import {
   createOption,
   executeOption,
@@ -46,27 +45,7 @@ import {
 } from "../src/services/trade";
 import { patchProviderEvaluation } from "../src/services/lucid";
 
-function loadEnv() {
-  const envFiles = [".env.test", ".env.local", ".env"];
-  for (const file of envFiles) {
-    const fullPath = path.resolve(process.cwd(), file);
-    if (fs.existsSync(fullPath)) {
-      const content = fs.readFileSync(fullPath, "utf-8");
-      for (const line of content.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith("#") && trimmed.includes("=")) {
-          const [key, ...rest] = trimmed.split("=");
-          const val = rest.join("=").replace(/^["']|["']$/g, "").trim();
-          if (!process.env[key.trim()]) {
-            process.env[key.trim()] = val;
-          }
-        }
-      }
-    }
-  }
-}
-
-loadEnv();
+loadScriptEnv();
 
 const WALLET_A_FILE = path.resolve(process.cwd(), "test-wallet-preprod.json");
 const WALLET_B_FILE = path.resolve(process.cwd(), "test-wallet-b-preprod.json");
@@ -122,28 +101,15 @@ async function main() {
   console.log("  GENIUS ZERO: Option Marketplace Preprod Integration Test Suite");
   console.log("========================================================================\n");
 
-  const blockfrostKey = process.env.BLOCKFROST_API_KEY_PREPROD;
-  if (!blockfrostKey) {
-    throw new Error("Missing BLOCKFROST_API_KEY_PREPROD in environment!");
-  }
-
   const walletAData = JSON.parse(fs.readFileSync(WALLET_A_FILE, "utf-8"));
   const walletBData = JSON.parse(fs.readFileSync(WALLET_B_FILE, "utf-8"));
 
-  const lucidA = await Lucid(
-    new Blockfrost("https://cardano-preprod.blockfrost.io/api/v0", blockfrostKey),
-    "Preprod"
-  );
-  patchProviderEvaluation(lucidA);
+  const { lucid: lucidA } = await createScriptLucid("preprod");
   lucidA.selectWallet.fromSeed(walletAData.seedPhrase);
   const addressA = await lucidA.wallet().address();
   const pkhA = paymentCredentialOf(addressA).hash;
 
-  const lucidB = await Lucid(
-    new Blockfrost("https://cardano-preprod.blockfrost.io/api/v0", blockfrostKey),
-    "Preprod"
-  );
-  patchProviderEvaluation(lucidB);
+  const { lucid: lucidB } = await createScriptLucid("preprod");
   lucidB.selectWallet.fromSeed(walletBData.seedPhrase);
   const addressB = await lucidB.wallet().address();
   const pkhB = paymentCredentialOf(addressB).hash;

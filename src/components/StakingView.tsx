@@ -61,7 +61,14 @@ export const StakingView: React.FC<StakingViewProps> = ({
   onOpenWallet,
   onOpenSettings,
 }) => {
-  const { wallet, settings, lucid, cancelRefreshOrderBook } = useApp();
+  const {
+    wallet,
+    settings,
+    lucid,
+    activeProvider,
+    providerConfigured,
+    cancelRefreshOrderBook,
+  } = useApp();
   const [vaults, setVaults] = useState<StakingVault[]>([]);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState<FetchProgress | null>(null);
@@ -112,7 +119,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
         walletTokenUnits,
         wallet.pkhs,
         addressesToScan,
-        settings.blockfrostApiKey,
+        activeProvider,
         (p) => setProgress(p),
         {
           abortSignal: abortRef.current,
@@ -431,7 +438,7 @@ export const StakingView: React.FC<StakingViewProps> = ({
             Plutus V1 Script Verified
           </div>
           <p className="text-[11px] text-slate-500">
-            Direct script execution via your personal Blockfrost key
+            Direct script execution via {activeProvider?.label || "your Cardano provider"}
           </p>
         </div>
       </div>
@@ -555,14 +562,14 @@ export const StakingView: React.FC<StakingViewProps> = ({
           </div>
         )}
 
-        {!settings.blockfrostApiKey ? (
+        {!providerConfigured ? (
           <div className="text-center py-12 space-y-3">
-            <p className="text-xs text-slate-400">Please configure your Blockfrost API key to query staking vaults</p>
+            <p className="text-xs text-slate-400">Please configure a Cardano provider (Demeter or Blockfrost-compatible endpoint) to query staking vaults</p>
             <button
               onClick={onOpenSettings}
               className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-bold text-xs shadow-md shadow-amber-500/20"
             >
-              Configure Key
+              Configure Provider
             </button>
           </div>
         ) : !wallet.connected ? (

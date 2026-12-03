@@ -741,14 +741,14 @@ export function formatFriendlyError(
     return "Transaction signing was cancelled in your wallet.";
   }
 
-  // 3. Blockfrost Rate Limiting / 429
+  // 3. Provider Rate Limiting / 429
   if (msg.includes("429") || msg.toLowerCase().includes("rate limit")) {
-    return "Blockfrost API rate limit exceeded. Please wait a few moments and try again.";
+    return "Blockchain API rate limit exceeded. Please wait a few moments and try again.";
   }
 
-  // 4. Blockfrost 402 / Over Limit
+  // 4. Provider 402 / Over Limit
   if (msg.includes("402") || msg.toLowerCase().includes("over limit")) {
-    return "Blockfrost project daily request limit reached. Please update your API key in Settings.";
+    return "Blockchain provider quota limit reached. Please check your provider settings.";
   }
 
   // 5. UTxO Contention / Input missing

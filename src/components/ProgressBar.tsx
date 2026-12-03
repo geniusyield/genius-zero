@@ -62,7 +62,7 @@ export const ProgressBar: React.FC<ProgressBarProps> = ({
         </span>
         {total > 50 && (
           <span className="text-slate-500 hidden sm:inline">
-            Batch-buffered for Blockfrost rate limits
+            Batch-buffered for provider rate limits
           </span>
         )}
       </div>

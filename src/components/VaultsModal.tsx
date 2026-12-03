@@ -64,7 +64,7 @@ export const VaultsModal: React.FC<VaultsModalProps> = ({ isOpen, onClose }) => 
               <div className="p-3.5 rounded-xl bg-[#0b0e14] border border-[#1f2d44]">
                 <div className="font-bold text-white mb-1">Direct Contract Interaction</div>
                 <div className="text-slate-400">
-                  Genius Zero interacts directly with the on-chain validator scripts via Blockfrost, eliminating the need for an intermediary company API server.
+                  Genius Zero interacts directly with the on-chain validator scripts via your chosen Blockfrost-compatible provider (such as Demeter or self-hosted Dolos), eliminating the need for an intermediary company API server.
                 </div>
               </div>
 

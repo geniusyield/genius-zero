@@ -4,10 +4,10 @@
 
 Genius Zero is a sovereign, open-source web application for interacting with the Genius Yield Decentralized Exchange (DEX) smart contracts on the Cardano blockchain. It requires **no central servers**, **no proprietary databases**, and **no company-hosted website**.
 
-Users interact directly with Cardano via their own provider (e.g. Blockfrost API key) and their browser wallet (CIP-30).
+Users interact directly with Cardano via their own Blockfrost-compatible provider (such as **Demeter**, self-hosted **Dolos**, **Yaci Store**, or **Blockfrost RYO**) and their browser wallet (CIP-30).
 
 - **👉 Live App (Convenience Mirror):** **[https://genius-zero.netlify.app](https://genius-zero.netlify.app)**
-- **📖 Access & Withdrawal Guide:** **[GUIDE.md](./GUIDE.md)** *(step-by-step instructions for getting a free Blockfrost key, unstaking vaults, and claiming rewards)*
+- **📖 Access & Withdrawal Guide:** **[GUIDE.md](./GUIDE.md)** *(step-by-step instructions for setting up a free Demeter key, unstaking vaults, and claiming rewards)*
 
 ---
 
@@ -26,7 +26,7 @@ Decentralized exchanges should not depend on centralized company infrastructure 
 ## 🚀 Key Features
 
 1. **Direct On-Chain Order Book**:
-   - Queries Cardano smart contract payment credentials directly via Blockfrost.
+   - Queries Cardano smart contract payment credentials directly via Demeter or any Blockfrost-compatible provider.
    - Parses Plutus datums in real-time to build the local bid/ask order book.
    - No intermediary indexer backend required.
 
@@ -49,8 +49,8 @@ Decentralized exchanges should not depend on centralized company infrastructure 
    - Claim accumulated staking and accelerated yield rewards directly from the contract into your wallet.
 
 6. **Multi-Network & Local-First Privacy**:
-   - Seamless 1-click toggle between **Cardano Mainnet** and **Cardano Preprod Testnet** with independent Blockfrost key storage per network.
-   - Blockfrost API keys, network preferences, and custom token lists are stored strictly in browser `localStorage` and never sent to third-party tracking services.
+   - Seamless 1-click toggle between **Cardano Mainnet** and **Cardano Preprod Testnet** with independent provider URL and key storage per network (**Demeter** default, **Custom URL** for Dolos/Yaci Store/Blockfrost RYO, and **Legacy Blockfrost**).
+   - Provider URLs, API keys, network preferences, and custom token lists are stored strictly in browser `localStorage` and never sent to third-party tracking services.
 
 ---
 
@@ -61,7 +61,7 @@ Genius Zero is designed so that anyone—from technical developers to ordinary c
 ### Option 0: Community-Hosted Convenience Mirror (Instant Access)
 For users who simply want to unstake, claim rewards, or trade immediately without setting up a local build or GitHub fork, a static build of the `main` branch is hosted at:
 - **👉 [https://genius-zero.netlify.app](https://genius-zero.netlify.app)**
-- **Bring Your Own Key**: Create a free Cardano Mainnet API key at [blockfrost.io](https://blockfrost.io) and paste it into **Settings ⚙️** (stored only in your browser's `localStorage`).
+- **Bring Your Own Provider**: Create a free Cardano Mainnet Blockfrost-compatible API key on **[Demeter](https://demeter.run)** (recommended, as hosted Blockfrost shuts down on Dec 30, 2026 for Preprod and Jan 31, 2027 for Mainnet) or connect your own **Dolos** / **Yaci Store** / **Blockfrost RYO** endpoint in **Settings ⚙️** (stored only in your browser's `localStorage`).
 - **Don't Trust, Verify**: This mirror serves the exact static bundle built from this repository. Because Genius Zero has zero lock-in, you can switch to your own GitHub Pages fork, IPFS deployment, or local `localhost` build at any time.
 
 ### Method 1: GitHub Pages (Recommended Self-Hosting — Zero Technical Knowledge)
@@ -105,7 +105,7 @@ If you or your peers had difficulty unstaking using Eternl's multi-address mode 
    - Request testnet ADA from the official [Cardano Testnet Faucet](https://docs.cardano.org/cardano-testnet/tools/faucet/).
 3. **Open Genius Zero on Preprod**:
    - Switch network to **Preprod** via the header toggle.
-   - In **Settings**, enter a free Preprod Blockfrost API key (`preprod...`).
+   - In **Settings**, enter a free Preprod **Demeter** API key (`dmtr_...`), a custom endpoint URL, or a legacy Blockfrost key (`preprod...`).
    - Connect Eternl.
 4. **Create a Test Vault**:
    - In the **Staking** tab, click **Create Test Stake**.
@@ -127,7 +127,7 @@ If you or your peers had difficulty unstaking using Eternl's multi-address mode 
   - [`@lucid-evolution/lucid`](https://github.com/Anastasia-Labs/lucid-evolution) for modern CIP-30 wallet integration and Plutus transaction building.
   - Plutus contracts integration: Reference scripts and validator credentials corresponding to Genius Yield Mainnet and Preprod contracts.
 - **Blockchain Data**:
-  - Direct connection to Blockfrost via user-provided project keys (stored locally).
+  - Direct connection to **Demeter** (recommended) or any Blockfrost-compatible endpoint (self-hosted **Dolos**, **Yaci Store**, **Blockfrost RYO**, or legacy **Blockfrost** during the sunset transition) with built-in request pacing and retry.
   - Multi-address UTxO and datum resolution.
 
 ---
